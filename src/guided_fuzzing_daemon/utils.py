@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from copy import copy
+from itertools import chain
 from logging import getLogger
 from math import log10
 from pathlib import Path
@@ -331,30 +332,42 @@ def rename_files_to_hash(
         src_dir: Path to directory containing files to rename
         skip_names: Iterable of filenames to exclude from renaming
     """
-    exclude_set = set(skip_names) if skip_names else set()
+    exclude_set = set(skip_names or [])
 
     total = 0
     dupes = 0
-    seen = set()
-    for file_path in src_dir.iterdir():
-        total += 1
+    hashes_seen = set()
+    retry_queue: list[Path] = []
+
+    for file_path in chain(src_dir.iterdir(), retry_queue):
         if not file_path.is_file() or file_path.name in exclude_set:
             continue
 
         hasher = hashlib.blake2b()
-
         with file_path.open("rb") as f:
-            while chunk := f.read(1048576):
+            while chunk := f.read(1_048_576):
                 hasher.update(chunk)
-
         hash_value = hasher.hexdigest()
-        if hash_value not in seen:
-            seen.add(hash_value)
+
+        if hash_value not in hashes_seen:
             new_path = file_path.parent / hash_value
-            if not new_path.exists():
+            if new_path == file_path:
+                hashes_seen.add(hash_value)
+            elif not new_path.exists():
+                hashes_seen.add(hash_value)
                 file_path.rename(file_path.parent / hash_value)
+                # add new hash to exclude_set so that if it is returned
+                # by `iterdir`, it won't be included in `total`
+                exclude_set.add(hash_value)
+            else:
+                # file needs to be renamed, but the target already exists!
+                # put it at the end of the queue so the target can be renamed first
+                retry_queue.append(file_path)
+                continue
         else:
             file_path.unlink()
             dupes += 1
+
+        total += 1
 
     LOG.info("Deduped %d/%d files in %s", dupes, total, src_dir)

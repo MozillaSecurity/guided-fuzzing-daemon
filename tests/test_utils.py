@@ -327,3 +327,35 @@ def test_rename_files_to_hash_file_already_named_correctly(tmp_path, mocker):
         call for call in spy_rename.call_args_list if call[0][0].name == expected_hash
     ]
     assert len(rename_calls) == 0
+
+
+def test_rename_files_to_hash_dest_exists(tmp_path, monkeypatch):
+    """Test that files are renamed even if the destination path exists"""
+    content1 = "test content 1"
+    expected_hash1 = hashlib.blake2b(content1.encode()).hexdigest()
+
+    content2 = "test content 2"
+    expected_hash2 = hashlib.blake2b(content2.encode()).hexdigest()
+
+    # create content2 testcase with hash for content1
+    content1_path = tmp_path / "content1"
+    content1_path.write_text(content1)
+    content2_path = tmp_path / expected_hash1
+    content2_path.write_text(content2)
+
+    # Mock iterdir to ensure the files are seen in order
+    def mock_iterdir(_self):
+        return [content1_path, content2_path]
+
+    # Apply the patch
+    original_iterdir = tmp_path.iterdir
+    monkeypatch.setattr(Path, "iterdir", mock_iterdir)
+
+    rename_files_to_hash(tmp_path)
+
+    result1_path = tmp_path / expected_hash1
+    result2_path = tmp_path / expected_hash2
+
+    assert set(original_iterdir()) == set((result1_path, result2_path))
+    assert result1_path.read_text() == content1
+    assert result2_path.read_text() == content2
