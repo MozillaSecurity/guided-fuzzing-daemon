@@ -324,23 +324,21 @@ def open_log_handle(pattern: str | None, tmp_base: Path, idx: int) -> TextIO:
 
 def rename_files_to_hash(
     src_dir: Path,
-    skip_names: Iterable[str] | None = None,
 ) -> None:
     """Rename all files in a directory to their hash values.
 
     Args:
         src_dir: Path to directory containing files to rename
-        skip_names: Iterable of filenames to exclude from renaming
     """
-    exclude_set = set(skip_names or [])
 
     total = 0
     dupes = 0
     hashes_seen = set()
+    exclude_hashes = set()
     retry_queue: list[Path] = []
 
     for file_path in chain(src_dir.iterdir(), retry_queue):
-        if not file_path.is_file() or file_path.name in exclude_set:
+        if not file_path.is_file() or file_path.name in exclude_hashes:
             continue
 
         hasher = hashlib.blake2b()
@@ -356,9 +354,9 @@ def rename_files_to_hash(
             elif not new_path.exists():
                 hashes_seen.add(hash_value)
                 file_path.rename(file_path.parent / hash_value)
-                # add new hash to exclude_set so that if it is returned
+                # add new hash to exclude_hashes so that if it is returned
                 # by `iterdir`, it won't be included in `total`
-                exclude_set.add(hash_value)
+                exclude_hashes.add(hash_value)
             else:
                 # file needs to be renamed, but the target already exists!
                 # put it at the end of the queue so the target can be renamed first
