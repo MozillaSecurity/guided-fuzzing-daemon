@@ -79,6 +79,9 @@ strict = true
 show_error_codes = true
 warn_unused_ignores = false
 
+[tool.pylint.basic]
+good-names-rgxs = ["^HAVE_GETLOADAVG$"]
+
 [tool.pylint.format]
 max-line-length = 88
 
