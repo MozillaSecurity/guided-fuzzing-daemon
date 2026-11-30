@@ -17,6 +17,7 @@ from zipfile import ZipFile
 import pytest
 from botocore.stub import ANY, Stubber
 
+from guided_fuzzing_daemon.afl import AFL_CMIN_EXCLUDED_NAMES
 from guided_fuzzing_daemon.storage import (
     CloudStorageFile,
     CloudStorageProvider,
@@ -260,6 +261,7 @@ def test_context_raise(tmp_path):
     refresh_dir = tmp_path / "refresh"
     queues_dir = refresh_dir / "queues"
     queues_dir.mkdir(parents=True)
+    (queues_dir / "previous-input").touch()
     tests_dir = refresh_dir / "tests"
     tests_dir.mkdir()
     (tests_dir / "test").touch()
@@ -276,7 +278,8 @@ def test_context_raise(tmp_path):
         with CorpusRefreshContext(opts, storage):
             raise _TestExc()
 
-    assert set(queues_dir.iterdir()) == set()
+    assert {path.name for path in queues_dir.iterdir()} == {"previous-input"}
+    assert not list(refresh_dir.glob("inputs-*"))
     assert set(tests_dir.iterdir()) == set()
     stats = _read_stats(tmp_path / "stats")
     assert stats["queue_files"] == "0"
@@ -287,7 +290,6 @@ def test_context_raise(tmp_path):
 def test_context_raise_during(mocker, tmp_path):
     """refresh context init raises, writes stats"""
     refresh_dir = tmp_path / "refresh"
-    queues_dir = refresh_dir / "queues"
     tests_dir = refresh_dir / "tests"
 
     opts = Namespace(
@@ -304,7 +306,7 @@ def test_context_raise_during(mocker, tmp_path):
         with CorpusRefreshContext(opts, storage):
             raise _TestExc()
 
-    assert set(queues_dir.iterdir()) == set()
+    assert not list(refresh_dir.glob("inputs-*"))
     assert set(tests_dir.iterdir()) == set()
     stats = _read_stats(tmp_path / "stats")
     assert stats["queue_files"] == "0"
@@ -323,7 +325,6 @@ def test_context_no_refresh(tmp_path):
         pass
 
     refresh_dir = tmp_path / "refresh"
-    queues_dir = refresh_dir / "queues"
     tests_dir = refresh_dir / "tests"
 
     opts = Namespace(
@@ -339,7 +340,7 @@ def test_context_no_refresh(tmp_path):
 
     assert ctx.exit_code == 2
 
-    assert set(queues_dir.iterdir()) == set()
+    assert not list(refresh_dir.glob("inputs-*"))
     assert set(tests_dir.iterdir()) == set()
     stats = _read_stats(tmp_path / "stats")
     assert stats["queue_files"] == "0"
@@ -1059,13 +1060,13 @@ def test_syncer_download_queues(tmp_path):
     # new location of queue.zip
     with ZipFile(storage.root / "t_proj" / "queues" / "queue2.zip", "w") as zf:
         zf.writestr("b", b"b")
-        zf.writestr("c", b"c")
+        zf.writestr("nested/c.fzil", b"c")
     # old location of queue.zip
     (storage.root / "t_proj" / "queues" / "queue3").mkdir()
     with ZipFile(
         storage.root / "t_proj" / "queues" / "queue3" / "queue3.zip", "w"
     ) as zf:
-        zf.writestr("c", b"c")
+        zf.writestr("nested/c.fzil", b"c")
         zf.writestr("d", b"d")
     out_path = tmp_path / "out"
     out_path.mkdir()
@@ -1075,12 +1076,114 @@ def test_syncer_download_queues(tmp_path):
     result = syncer.download_resource(ResourceType.QUEUE)
     assert result == 5
 
-    assert set(out_path.glob("**/*")) == {
-        out_path / "a",
-        out_path / "b",
-        out_path / "c",
-        out_path / "d",
+    assert {
+        str(path.relative_to(out_path)): path.read_bytes()
+        for path in out_path.rglob("*")
+        if path.is_file()
+    } == {"a": b"a", "b": b"b", "nested/c.fzil": b"c", "d": b"d"}
+
+
+def test_syncer_download_queue_zip_name_collisions(tmp_path):
+    """Preserve distinct queue payloads with matching ZIP entry names.
+
+    Args:
+        tmp_path: Temporary directory for cloud fixtures and extracted entries.
+    """
+    storage = LocalTestStorageProvider(tmp_path / "cloud")
+    queues = storage.root / "project" / "queues"
+    queues.mkdir(parents=True)
+    with ZipFile(queues / "worker-a.zip", "w") as archive:
+        archive.writestr("id:000001.fzil", b"first")
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            archive.writestr("id:000001.fzil", b"second")
+        archive.writestr("./config.sh", b"first config")
+        archive.writestr("config.sh", b"second config")
+    with ZipFile(queues / "worker-b.zip", "w") as archive:
+        archive.writestr("./id:000001.fzil", b"third")
+        archive.writestr("other.fzil", b"second")
+
+    dest = tmp_path / "download"
+    dest.mkdir()
+    first_hash = blake2b(b"first").hexdigest()
+    syncer = CorpusSyncer(storage, Corpus(dest), "project", ".fzil")
+    assert (
+        syncer.download_resource(
+            ResourceType.QUEUE,
+            seen_testcase_names=set(),
+            preserve_names=frozenset({"config.sh"}),
+        )
+        == 6
+    )
+
+    assert {path.name: path.read_bytes() for path in dest.iterdir()} == {
+        f"{first_hash}.fzil": b"first",
+        f"{blake2b(b'second').hexdigest()}.fzil": b"second",
+        f"{blake2b(b'third').hexdigest()}.fzil": b"third",
+        "config.sh": b"first config",
     }
+
+
+@pytest.mark.parametrize("separate_corpus", [False, True])
+def test_refresh_merges_hashed_corpus_and_queue(tmp_path, separate_corpus):
+    """Deduplicate corpus and queue testcases before tracing in either layout.
+
+    Args:
+        tmp_path: Temporary directory for storage and refresh fixtures.
+        separate_corpus: Whether the minimizer collects traces in separate passes.
+    """
+    storage = LocalTestStorageProvider(tmp_path / "cloud")
+    corpus = storage.root / "project" / "corpus"
+    queues = storage.root / "project" / "queues"
+    corpus.mkdir(parents=True)
+    queues.mkdir()
+    (corpus / "loose-seed").write_bytes(b"loose")
+    (corpus / "plot_data").write_bytes(b"loose AFL metadata")
+    with ZipFile(corpus / "corpus.zip", "w") as archive:
+        archive.writestr("original-seed", b"shared")
+        archive.writestr("another-seed", b"untraced")
+        archive.writestr("config.sh", b"config")
+        archive.writestr("nested/fuzzer_stats", b"archived AFL metadata")
+    with ZipFile(queues / "queue.zip", "w") as archive:
+        archive.writestr("queued-seed", b"shared")
+        archive.writestr("queued-untraced", b"untraced")
+        archive.writestr("queued-loose", b"loose")
+        archive.writestr("new-testcase", b"new")
+
+    opts = Namespace(
+        project="project",
+        provider="gcs",
+        bucket="test",
+        stats=None,
+        corpus_refresh=tmp_path / "refresh",
+    )
+    with CorpusRefreshContext(
+        opts,
+        storage,
+        extra_files=[Path("config.sh")],
+        separate_corpus=separate_corpus,
+        exclude_names=AFL_CMIN_EXCLUDED_NAMES,
+    ) as refresh:
+        shared, untraced, loose, new = (
+            blake2b(data).hexdigest()
+            for data in (b"shared", b"untraced", b"loose", b"new")
+        )
+        if not separate_corpus:
+            assert {path.name for path in refresh.queues_dir.iterdir()} == {
+                shared,
+                untraced,
+                loose,
+                new,
+                "config.sh",
+            }
+            return
+
+        assert {path.name for path in refresh.corpus_dir.iterdir()} == {
+            shared,
+            untraced,
+            loose,
+            "config.sh",
+        }
+        assert {path.name for path in refresh.queues_dir.iterdir()} == {new}
 
 
 @pytest.mark.parametrize("skip_names", ([], ["d"]))

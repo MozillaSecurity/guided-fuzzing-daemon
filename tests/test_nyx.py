@@ -612,8 +612,6 @@ def test_nyx_refresh_02(mocker, nyx, tmp_path):
     """nyx corpus refresh"""
     # setup
     refresh_path = tmp_path / "refresh"
-    corpus_path = refresh_path / "corpus"
-    queues_path = refresh_path / "queues"
     stats = mocker.patch("guided_fuzzing_daemon.storage.StatAggregator", autospec=True)
     syncer = mocker.patch("guided_fuzzing_daemon.storage.CorpusSyncer", autospec=True)
     syncer.return_value.corpus = SimpleNamespace(path=refresh_path)
@@ -621,20 +619,20 @@ def test_nyx_refresh_02(mocker, nyx, tmp_path):
     (nyx.aflbindir / "afl-cmin").touch()
 
     def fake_run(*_args, **_kwds):
+        assert not list(refresh_path.glob("inputs-*/*/config.sh"))
         updated_tests_dir = refresh_path / "tests" / ".traces"
         updated_tests_dir.mkdir(parents=True, exist_ok=True)
         (updated_tests_dir / "min1.bin").write_text("minimized_test")
 
         return mocker.DEFAULT
 
-    def download_resource(target: ResourceType, _dest=None):
+    def download_resource(target: ResourceType, dest_path, **_kwargs):
         if target == ResourceType.CORPUS:
-            (corpus_path / "config.sh").touch()
-            (corpus_path / "test1").write_text("test")
+            (dest_path / "config.sh").touch()
+            (dest_path / "test1").write_text("test")
         if target == ResourceType.QUEUE:
-            (queues_path / "config.sh").touch()
-            (queues_path / "test2").write_text("test")
-            (queues_path / "test3").write_text("test")
+            (dest_path / "config.sh").touch()
+            (dest_path / "test2").write_text("test")
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource
@@ -653,22 +651,31 @@ def test_nyx_refresh_02(mocker, nyx, tmp_path):
     # check
     assert result == 0
     assert syncer.return_value.method_calls == [
-        mocker.call.download_resource(ResourceType.CORPUS, corpus_path),
-        mocker.call.download_resource(ResourceType.QUEUE, queues_path),
+        mocker.call.download_resource(
+            ResourceType.CORPUS,
+            mocker.ANY,
+            seen_testcase_names=set(),
+            preserve_names=frozenset({"config.sh"}),
+            exclude_names=frozenset(),
+        ),
+        mocker.call.download_resource(
+            ResourceType.QUEUE,
+            mocker.ANY,
+            seen_testcase_names=set(),
+            preserve_names=frozenset({"config.sh"}),
+            exclude_names=frozenset(),
+        ),
         mocker.call.upload_corpus(),
         mocker.call.delete_queues(),
     ]
     assert stats.return_value.write_file.call_count == 3
 
-    # check that duplicate queue entries were discarded
-    assert len(set(queues_path.iterdir())) == 1
+    assert not list(refresh_path.glob("inputs-*"))
 
 
 def test_nyx_refresh_keyboard_interrupt_corpus_collection(nyx, mocker, tmp_path):
     """Nyx corpus refresh KeyboardInterrupt during corpus trace collection"""
     refresh_path = tmp_path / "refresh"
-    corpus_path = refresh_path / "corpus"
-    queues_path = refresh_path / "queues"
     syncer = mocker.patch("guided_fuzzing_daemon.storage.CorpusSyncer", autospec=True)
     syncer.return_value.corpus = SimpleNamespace(path=refresh_path)
     nyx.args.corpus_refresh = refresh_path
@@ -678,13 +685,13 @@ def test_nyx_refresh_keyboard_interrupt_corpus_collection(nyx, mocker, tmp_path)
         # Raise KeyboardInterrupt on first iteration
         raise KeyboardInterrupt()
 
-    def download_resource(target: ResourceType, _dest=None):
+    def download_resource(target: ResourceType, dest_path, **_kwargs):
         if target == ResourceType.CORPUS:
-            (corpus_path / "config.sh").touch()
-            (corpus_path / "test1").write_text("test")
+            (dest_path / "config.sh").touch()
+            (dest_path / "test1").write_text("test")
         if target == ResourceType.QUEUE:
-            (queues_path / "config.sh").touch()
-            (queues_path / "test2").write_text("test")
+            (dest_path / "config.sh").touch()
+            (dest_path / "test2").write_text("test")
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource
@@ -708,9 +715,6 @@ def test_nyx_refresh_keyboard_interrupt_queue_collection(nyx, mocker, tmp_path):
     nyx.args.corpus_refresh = refresh_path
     (nyx.aflbindir / "afl-cmin").touch()
 
-    corpus_path = refresh_path / "corpus"
-    queues_path = refresh_path / "queues"
-
     def fake_run(*_args, **_kwargs):
         if nyx.popen.call_count == 1:
             # After first call (corpus processing), create output files
@@ -723,13 +727,13 @@ def test_nyx_refresh_keyboard_interrupt_queue_collection(nyx, mocker, tmp_path):
             raise KeyboardInterrupt()
         return mocker.DEFAULT
 
-    def download_resource(target: ResourceType, _dest=None):
+    def download_resource(target: ResourceType, dest_path, **_kwargs):
         if target == ResourceType.CORPUS:
-            (corpus_path / "config.sh").touch()
-            (corpus_path / "test1").write_text("test")
+            (dest_path / "config.sh").touch()
+            (dest_path / "test1").write_text("test")
         if target == ResourceType.QUEUE:
-            (queues_path / "config.sh").touch()
-            (queues_path / "test2").write_text("test")
+            (dest_path / "config.sh").touch()
+            (dest_path / "test2").write_text("test")
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource
