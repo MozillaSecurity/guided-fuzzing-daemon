@@ -12,7 +12,7 @@ import pytest
 from Collector.Collector import Collector
 from FTB.ProgramConfiguration import ProgramConfiguration
 
-from guided_fuzzing_daemon.afl import afl_main
+from guided_fuzzing_daemon.afl import AFL_CMIN_EXCLUDED_NAMES, afl_main
 from guided_fuzzing_daemon.storage import (
     CloudStorageFile,
     CloudStorageProvider,
@@ -666,8 +666,6 @@ def test_afl_refresh_02(afl, mocker, tmp_path):
     """AFL corpus refresh"""
     # setup
     refresh_path = tmp_path / "refresh"
-    corpus_path = refresh_path / "corpus"
-    queues_path = refresh_path / "queues"
     stats = mocker.patch("guided_fuzzing_daemon.storage.StatAggregator", autospec=True)
     syncer = mocker.patch("guided_fuzzing_daemon.storage.CorpusSyncer", autospec=True)
     syncer.return_value.corpus = SimpleNamespace(path=refresh_path)
@@ -676,11 +674,11 @@ def test_afl_refresh_02(afl, mocker, tmp_path):
     (afl.aflbindir / "afl-cmin").touch()
 
     # Mock download_resource to create test files in both directories
-    def download_resource(resource_type, _dest_path=None):
+    def download_resource(resource_type, dest_path, **_kwargs):
         if resource_type == ResourceType.CORPUS:
-            (corpus_path / "test1").write_text("test")
+            (dest_path / "test1").write_text("test")
         elif resource_type == ResourceType.QUEUE:
-            (queues_path / "test2").write_text("test")
+            (dest_path / "test2").write_text("test")
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource
@@ -718,8 +716,20 @@ def test_afl_refresh_02(afl, mocker, tmp_path):
     # check
     assert result == 0
     assert syncer.return_value.method_calls == [
-        mocker.call.download_resource(ResourceType.CORPUS, corpus_path),
-        mocker.call.download_resource(ResourceType.QUEUE, queues_path),
+        mocker.call.download_resource(
+            ResourceType.CORPUS,
+            mocker.ANY,
+            seen_testcase_names=set(),
+            preserve_names=frozenset(),
+            exclude_names=AFL_CMIN_EXCLUDED_NAMES,
+        ),
+        mocker.call.download_resource(
+            ResourceType.QUEUE,
+            mocker.ANY,
+            seen_testcase_names=set(),
+            preserve_names=frozenset(),
+            exclude_names=AFL_CMIN_EXCLUDED_NAMES,
+        ),
         mocker.call.upload_corpus(),
         mocker.call.delete_queues(),
     ]
@@ -734,18 +744,15 @@ def test_afl_refresh_keyboard_interrupt_corpus_collection(afl, mocker, tmp_path)
     afl.args.corpus_refresh = refresh_path
     (afl.aflbindir / "afl-cmin.awk").touch()
 
-    corpus_path = refresh_path / "corpus"
-    queues_path = refresh_path / "queues"
-
     def fake_run(*_args, **_kwargs):
         # Raise KeyboardInterrupt on first iteration
         raise KeyboardInterrupt()
 
-    def download_resource(resource_type, _dest_path=None):
+    def download_resource(resource_type, dest_path, **_kwargs):
         if resource_type == ResourceType.CORPUS:
-            (corpus_path / "test1").write_text("test")
+            (dest_path / "test1").write_text("test")
         elif resource_type == ResourceType.QUEUE:
-            (queues_path / "test2").write_text("test")
+            (dest_path / "test2").write_text("test")
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource
@@ -769,9 +776,6 @@ def test_afl_refresh_keyboard_interrupt_queue_collection(afl, mocker, tmp_path):
     afl.args.corpus_refresh = refresh_path
     (afl.aflbindir / "afl-cmin").touch()
 
-    corpus_path = refresh_path / "corpus"
-    queues_path = refresh_path / "queues"
-
     def fake_run(*_args, **_kwargs):
         if afl.popen.call_count == 1:
             # After first call (corpus processing), create output files
@@ -784,11 +788,11 @@ def test_afl_refresh_keyboard_interrupt_queue_collection(afl, mocker, tmp_path):
             raise KeyboardInterrupt()
         return mocker.DEFAULT
 
-    def download_resource(target: ResourceType, _dest=None):
+    def download_resource(target: ResourceType, dest_path, **_kwargs):
         if target == ResourceType.CORPUS:
-            (corpus_path / "test1").write_text("test")
+            (dest_path / "test1").write_text("test")
         if target == ResourceType.QUEUE:
-            (queues_path / "test2").write_text("test")
+            (dest_path / "test2").write_text("test")
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource

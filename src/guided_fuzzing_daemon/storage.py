@@ -7,17 +7,19 @@ import sys
 from abc import ABC, abstractmethod
 from argparse import Namespace
 from collections.abc import Iterable, Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+from functools import partial
 from hashlib import blake2b
 from itertools import chain
 from logging import getLogger
 from pathlib import Path, PurePosixPath
 from shutil import copyfileobj, rmtree
-from tempfile import SpooledTemporaryFile
+from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from time import perf_counter
-from typing import Any
+from typing import IO, Any
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -552,7 +554,111 @@ class CorpusSyncer:
             perf_counter() - start,
         )
 
-    def download_resource(self, target: ResourceType, dest: Path | None = None) -> int:
+    def _extract_hashed_inputs(
+        self,
+        archives: Iterable[Path],
+        unarchived_files: Iterable[tuple[str, Path]],
+        dest: Path,
+        seen_testcase_names: set[str],
+        preserve_names: frozenset[str],
+        exclude_names: frozenset[str],
+    ) -> tuple[int, int]:
+        """Extract testcases into a private refresh directory by content hash.
+
+        Args:
+            archives: Local ZIP files to read.
+            unarchived_files: Original names and local paths of non-ZIP files.
+            dest: Refresh directory containing only normalized inputs and metadata.
+            seen_testcase_names: Names of testcases already extracted this refresh.
+            preserve_names: Metadata filenames to retain under their original names.
+            exclude_names: Original basenames to skip before hashing.
+
+        Returns:
+            Counts of inputs encountered and files installed.
+        """
+
+        def extract_input(
+            source: IO[bytes], name: PurePosixPath, scratch: Path
+        ) -> bool:
+            """Write one input if its normalized name is new.
+
+            Args:
+                source: File or ZIP entry to extract.
+                name: Original input name.
+                scratch: Temporary file used while hashing a testcase.
+
+            Returns:
+                True if a new input was written.
+            """
+            if name.name in exclude_names:
+                return False
+
+            if name.as_posix() in preserve_names:
+                metadata = dest / name.name
+                if metadata.exists():
+                    return False
+                with metadata.open("wb") as output:
+                    copyfileobj(source, output)
+                return True
+
+            digest = blake2b()
+            with scratch.open("wb") as output:
+                while chunk := source.read(1024 * 1024):
+                    digest.update(chunk)
+                    output.write(chunk)
+            suffix = self.suffix if name.suffix == self.suffix else ""
+            testcase_name = f"{digest.hexdigest()}{suffix}"
+            if testcase_name in seen_testcase_names:
+                return False
+            scratch.rename(dest / testcase_name)
+            seen_testcase_names.add(testcase_name)
+            return True
+
+        total = 0
+        extracted = 0
+        with TemporaryDirectory(dir=dest) as tmpdir:
+            scratch = Path(tmpdir) / "testcase"
+
+            for name, local_path in unarchived_files:
+                total += 1
+                with local_path.open("rb") as source:
+                    extracted += extract_input(source, PurePosixPath(name), scratch)
+                local_path.unlink()
+
+            for archive_path in archives:
+                with ZipFile(archive_path) as archive:
+                    for entry in archive.infolist():
+                        total += 1
+                        if not entry.is_dir():
+                            with archive.open(entry) as member:
+                                extracted += extract_input(
+                                    member, PurePosixPath(entry.filename), scratch
+                                )
+                archive_path.unlink()
+        return total, extracted
+
+    def download_resource(
+        self,
+        target: ResourceType,
+        dest: Path | None = None,
+        *,
+        seen_testcase_names: set[str] | None = None,
+        preserve_names: frozenset[str] = frozenset(),
+        exclude_names: frozenset[str] = frozenset(),
+    ) -> int:
+        """Download corpus or queue inputs.
+
+        Args:
+            target: Resource type to download.
+            dest: Destination directory, defaulting to the local corpus.
+            seen_testcase_names: Shared set of content-based names to update while
+                extracting refresh inputs. None preserves archive names and paths.
+            preserve_names: Metadata filenames to preserve when hashing.
+            exclude_names: Original basenames to skip when hashing.
+
+        Returns:
+            Number of inputs encountered, including duplicates.
+        """
         assert self.project is not None
         start = perf_counter()
 
@@ -571,6 +677,7 @@ class CorpusSyncer:
         duplicates = 0
 
         zips = []
+        unarchived_files = []
         with TempPath() as tmpd:
             with Executor() as executor:
                 for file in paths:
@@ -585,6 +692,9 @@ class CorpusSyncer:
                         unique_name = f"{file.path.stem}_{uuid4().hex[:8]}.zip"
                         out_path = tmpd / unique_name
                         zips.append(out_path)
+                    elif seen_testcase_names is not None:
+                        out_path = tmpd / uuid4().hex
+                        unarchived_files.append((file.path.name, out_path))
                     else:
                         # download directly to corpus path
                         out_path = dest / file.path.name
@@ -593,17 +703,29 @@ class CorpusSyncer:
                     executor.submit(file.download_to_file, out_path)
                     downloaded += 1
 
-            extracted = 0
-            for zip_file in zips:
-                with ZipFile(zip_file) as zf:
-                    for entry in zf.infolist():
-                        total += 1
-                        if (dest / entry.filename).exists():
-                            duplicates += 1
-                        else:
-                            zf.extract(entry.filename, dest)
-                            extracted += 1
-                zip_file.unlink()
+            if seen_testcase_names is not None:
+                entries, extracted = self._extract_hashed_inputs(
+                    zips,
+                    unarchived_files,
+                    dest,
+                    seen_testcase_names,
+                    preserve_names,
+                    exclude_names,
+                )
+                total += entries
+                duplicates = entries - extracted
+            else:
+                extracted = 0
+                for zip_file in zips:
+                    with ZipFile(zip_file) as zf:
+                        for entry in zf.infolist():
+                            total += 1
+                            if (dest / entry.filename).exists():
+                                duplicates += 1
+                            else:
+                                zf.extract(entry.filename, dest)
+                                extracted += 1
+                    zip_file.unlink()
 
         LOG.info(
             "download_resources() -> "
@@ -628,6 +750,7 @@ class CorpusRefreshContext:
         suffix: str | None = None,
         extra_files: Iterable[Path] = (),
         separate_corpus: bool = False,
+        exclude_names: frozenset[str] = frozenset(),
     ) -> None:
         self.project = opts.project
         self.cloud_path = f"{opts.provider.lower()}://{opts.bucket}/{opts.project}"
@@ -635,7 +758,7 @@ class CorpusRefreshContext:
         self.stats = opts.stats
         self.exit_code: int | None = None
         self.suffix = suffix
-        self.extra_files = extra_files
+        self.extra_files = tuple(extra_files)
 
         self.refresh_stats = StatAggregator()
         self.refresh_stats.add_field("queue_files", GeneratedField())
@@ -643,13 +766,7 @@ class CorpusRefreshContext:
         self.refresh_stats.add_field("corpus_post", GeneratedField())
         self.refresh_stats.add_sys_stats()
 
-        self.queues_dir = opts.corpus_refresh / "queues"
-        self.queues_dir.mkdir(parents=True, exist_ok=True)
-
-        self.corpus_dir = self.queues_dir
-        if separate_corpus:
-            self.corpus_dir = opts.corpus_refresh / "corpus"
-            self.corpus_dir.mkdir()
+        opts.corpus_refresh.mkdir(parents=True, exist_ok=True)
 
         # Ensure the directory for our new tests is empty
         self.updated_tests_dir = opts.corpus_refresh / "tests"
@@ -658,19 +775,39 @@ class CorpusRefreshContext:
         self.updated_tests_dir.mkdir()
 
         self.output_subdir = subdir
-
+        self._inputs = ExitStack()
         try:
+            inputs = Path(
+                self._inputs.enter_context(
+                    TemporaryDirectory(prefix="inputs-", dir=opts.corpus_refresh)
+                )
+            )
+            self.queues_dir = inputs / "queues"
+            self.queues_dir.mkdir()
+            self.corpus_dir = self.queues_dir
+            if separate_corpus:
+                self.corpus_dir = inputs / "corpus"
+                self.corpus_dir.mkdir()
+
             syncer = CorpusSyncer(
                 self.storage, Corpus(self.queues_dir), self.project, self.suffix
             )
 
-            # Download our current corpus into the queues directory
+            download_resource = partial(
+                syncer.download_resource,
+                seen_testcase_names=set(),
+                preserve_names=frozenset(path.name for path in self.extra_files),
+                exclude_names=exclude_names,
+            )
             LOG.info(
                 "Downloading corpus from %s/corpus/ to %s",
                 self.cloud_path,
-                self.queues_dir,
+                self.corpus_dir,
             )
-            corpus_size = syncer.download_resource(ResourceType.CORPUS, self.corpus_dir)
+            corpus_size = download_resource(
+                ResourceType.CORPUS,
+                self.corpus_dir,
+            )
             self.refresh_stats.fields["corpus_pre"].update(corpus_size)
 
             LOG.info(
@@ -678,7 +815,10 @@ class CorpusRefreshContext:
                 self.cloud_path,
                 self.queues_dir,
             )
-            queue_size = syncer.download_resource(ResourceType.QUEUE, self.queues_dir)
+            queue_size = download_resource(
+                ResourceType.QUEUE,
+                self.queues_dir,
+            )
             self.refresh_stats.fields["queue_files"].update(queue_size)
 
         except:  # noqa pylint: disable=bare-except
@@ -686,12 +826,25 @@ class CorpusRefreshContext:
                 if self.stats:
                     self.refresh_stats.write_file(self.stats, [])
             finally:
+                self._inputs.close()
                 raise
 
     def __enter__(self) -> CorpusRefreshContext:
         return self
 
     def __exit__(self, exc_type: Any, _exc_val: Any, _exc_tb: Any) -> None:
+        try:
+            self._finish_refresh(exc_type)
+        finally:
+            self._inputs.close()
+
+    def _finish_refresh(self, exc_type: type[BaseException] | None) -> None:
+        """Publish the completed refresh or preserve pending queue inputs.
+
+        Args:
+            exc_type: Exception type from the refresh, if any.
+        """
+
         def update_post_stats(src: Path) -> bool:
             corpus_post = [
                 f for f in src.iterdir() if f.is_file() and not f.name.startswith(".")

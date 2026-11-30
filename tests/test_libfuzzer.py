@@ -439,7 +439,6 @@ def test_libfuzzer_refresh_01(libf, mocker, tmp_path):
     """libFuzzer corpus refresh"""
     # setup
     corpus_path = tmp_path / "refresh"
-    queues_path = corpus_path / "queues"
     stats = mocker.patch("guided_fuzzing_daemon.storage.StatAggregator", autospec=True)
     syncer = mocker.patch("guided_fuzzing_daemon.storage.CorpusSyncer", autospec=True)
     syncer.return_value.corpus = SimpleNamespace(path=corpus_path)
@@ -466,8 +465,20 @@ def test_libfuzzer_refresh_01(libf, mocker, tmp_path):
     # check
     assert result == 0
     assert syncer.return_value.method_calls == [
-        mocker.call.download_resource(ResourceType.CORPUS, queues_path),
-        mocker.call.download_resource(ResourceType.QUEUE, queues_path),
+        mocker.call.download_resource(
+            ResourceType.CORPUS,
+            mocker.ANY,
+            seen_testcase_names=set(),
+            preserve_names=frozenset(),
+            exclude_names=frozenset(),
+        ),
+        mocker.call.download_resource(
+            ResourceType.QUEUE,
+            mocker.ANY,
+            seen_testcase_names=set(),
+            preserve_names=frozenset(),
+            exclude_names=frozenset(),
+        ),
         mocker.call.upload_corpus(),
         mocker.call.delete_queues(),
     ]

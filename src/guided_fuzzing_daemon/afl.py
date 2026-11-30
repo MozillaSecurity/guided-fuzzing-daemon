@@ -40,6 +40,19 @@ from .utils import LogTee, TempPath, create_envs, open_log_handle, warn_local
 LOG = getLogger("gfd.afl")
 POWER_SCHEDS = ("explore", "coe", "lin", "quad", "exploit", "rare")
 
+# Match afl-cmin.awk's basename exclusions before refresh renames testcases.
+AFL_CMIN_EXCLUDED_NAMES = frozenset(
+    {
+        "cmdline",
+        "fastresume.bin",
+        "fuzz_bitmap",
+        "fuzzer_setup",
+        "fuzzer_stats",
+        "plot_data",
+        "target_hash",
+    }
+)
+
 
 class AFLStats(StatAggregator):
     def __init__(self, instances: int) -> None:
@@ -152,7 +165,12 @@ def afl_main(
                 return 2
 
         with (
-            CorpusRefreshContext(opts, storage, separate_corpus=True) as merger,
+            CorpusRefreshContext(
+                opts,
+                storage,
+                separate_corpus=True,
+                exclude_names=AFL_CMIN_EXCLUDED_NAMES,
+            ) as merger,
             TempPath() as tmp_base,
             LogTee(opts.afl_hide_logs, opts.instances) as log_tee,
         ):
