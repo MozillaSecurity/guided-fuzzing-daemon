@@ -727,6 +727,7 @@ def test_afl_refresh_02(afl, mocker, tmp_path):
             ResourceType.QUEUE,
             mocker.ANY,
             seen_hashes=set(),
+            skipped_hashes=set(),
             preserve_names=frozenset(),
             exclude_names=AFL_CMIN_EXCLUDED_NAMES,
         ),

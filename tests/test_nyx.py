@@ -662,6 +662,7 @@ def test_nyx_refresh_02(mocker, nyx, tmp_path):
             ResourceType.QUEUE,
             mocker.ANY,
             seen_hashes=set(),
+            skipped_hashes=set(),
             preserve_names=frozenset({"config.sh"}),
             exclude_names=frozenset(),
         ),
