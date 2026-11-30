@@ -662,7 +662,8 @@ def test_afl_refresh_01(afl, mocker, tmp_path):
     assert afl.ret_main() == 2
 
 
-def test_afl_refresh_02(afl, mocker, tmp_path):
+@pytest.mark.parametrize("empty_queue", [False, True])
+def test_afl_refresh_02(afl, mocker, tmp_path, empty_queue):
     """AFL corpus refresh"""
     # setup
     refresh_path = tmp_path / "refresh"
@@ -678,7 +679,7 @@ def test_afl_refresh_02(afl, mocker, tmp_path):
         if resource_type == ResourceType.CORPUS:
             (dest_path / "test1").write_text("test")
         elif resource_type == ResourceType.QUEUE:
-            (dest_path / "test2").write_text("test")
+            (dest_path / "test2").write_text("" if empty_queue else "test")
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource
@@ -734,7 +735,8 @@ def test_afl_refresh_02(afl, mocker, tmp_path):
         mocker.call.upload_corpus(),
         mocker.call.delete_queues(),
     ]
-    assert stats.return_value.write_file.call_count == 3
+    assert afl.popen.call_count == (2 if empty_queue else 3)
+    assert stats.return_value.write_file.call_count == (2 if empty_queue else 3)
 
 
 def test_afl_refresh_keyboard_interrupt_corpus_collection(afl, mocker, tmp_path):

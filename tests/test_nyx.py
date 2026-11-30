@@ -608,7 +608,8 @@ def test_nyx_refresh_01(mocker, nyx, tmp_path):
     assert nyx.ret_main() == 2
 
 
-def test_nyx_refresh_02(mocker, nyx, tmp_path):
+@pytest.mark.parametrize("empty_queue", [False, True])
+def test_nyx_refresh_02(mocker, nyx, tmp_path, empty_queue):
     """nyx corpus refresh"""
     # setup
     refresh_path = tmp_path / "refresh"
@@ -632,7 +633,7 @@ def test_nyx_refresh_02(mocker, nyx, tmp_path):
             (dest_path / "test1").write_text("test")
         if target == ResourceType.QUEUE:
             (dest_path / "config.sh").touch()
-            (dest_path / "test2").write_text("test")
+            (dest_path / "test2").write_text("" if empty_queue else "test")
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource
@@ -669,7 +670,8 @@ def test_nyx_refresh_02(mocker, nyx, tmp_path):
         mocker.call.upload_corpus(),
         mocker.call.delete_queues(),
     ]
-    assert stats.return_value.write_file.call_count == 3
+    assert nyx.popen.call_count == (2 if empty_queue else 3)
+    assert stats.return_value.write_file.call_count == (2 if empty_queue else 3)
 
     assert not list(refresh_path.glob("inputs-*"))
 

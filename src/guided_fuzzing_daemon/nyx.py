@@ -132,7 +132,10 @@ def nyx_main(
             i = 0
             try:
                 for i, input_dir in enumerate((merger.corpus_dir, merger.queues_dir)):
-                    if not any(f.is_file() for f in input_dir.iterdir()):
+                    if not any(
+                        f.is_file() and f.stat().st_size > 0
+                        for f in input_dir.iterdir()
+                    ):
                         continue
                     with ForceClosingPopen(
                         [
@@ -174,7 +177,9 @@ def nyx_main(
             finally:
                 if i > 0:
                     trace_path = merger.updated_tests_dir / ".traces"
-                    if not any(f.is_file() for f in trace_path.iterdir()):
+                    if not trace_path.is_dir() or not any(
+                        f.is_file() for f in trace_path.iterdir()
+                    ):
                         LOG.error("No results found in the test directory!")
                     else:
                         with ForceClosingPopen(
