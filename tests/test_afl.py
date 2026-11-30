@@ -719,14 +719,14 @@ def test_afl_refresh_02(afl, mocker, tmp_path):
         mocker.call.download_resource(
             ResourceType.CORPUS,
             mocker.ANY,
-            seen_testcase_names=set(),
+            seen_hashes=set(),
             preserve_names=frozenset(),
             exclude_names=AFL_CMIN_EXCLUDED_NAMES,
         ),
         mocker.call.download_resource(
             ResourceType.QUEUE,
             mocker.ANY,
-            seen_testcase_names=set(),
+            seen_hashes=set(),
             preserve_names=frozenset(),
             exclude_names=AFL_CMIN_EXCLUDED_NAMES,
         ),
