@@ -324,16 +324,22 @@ def open_log_handle(pattern: str | None, tmp_base: Path, idx: int) -> TextIO:
 
 def rename_files_to_hash(
     src_dir: Path,
-) -> None:
-    """Rename all files in a directory to their hash values.
+    prev_dupes: Iterable[str] | None = None,
+) -> frozenset[str]:
+    """Rename files to their content hashes and remove duplicate inputs.
 
     Args:
         src_dir: Path to directory containing files to rename
+        prev_dupes: Content hashes already present in another directory
+
+    Returns:
+        Content hashes of the files retained in src_dir
     """
+    prev_dupes = frozenset(prev_dupes or [])
 
     total = 0
     dupes = 0
-    hashes_seen = set()
+    hashes_seen = set(prev_dupes)
     exclude_hashes = set()
     retry_queue: list[Path] = []
 
@@ -369,3 +375,5 @@ def rename_files_to_hash(
         total += 1
 
     LOG.info("Deduped %d/%d files in %s", dupes, total, src_dir)
+
+    return frozenset(hashes_seen - prev_dupes)

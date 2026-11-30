@@ -680,12 +680,18 @@ def test_afl_refresh_02(afl, mocker, tmp_path):
         if resource_type == ResourceType.CORPUS:
             (corpus_path / "test1").write_text("test")
         elif resource_type == ResourceType.QUEUE:
-            (queues_path / "test2").write_text("test")
+            (queues_path / "test1").write_text("queue")
+            (queues_path / "duplicate").write_text("test")
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource
 
     def fake_run(*_args, **kwds):
+        corpus_files = {p.name: p.read_text() for p in corpus_path.iterdir()}
+        queue_files = {p.name: p.read_text() for p in queues_path.iterdir()}
+        assert set(corpus_files).isdisjoint(queue_files)
+        assert list(corpus_files.values()) == ["test"]
+        assert list(queue_files.values()) == ["queue"]
         assert "env" in kwds
         assert "LD_LIBRARY_PATH" in kwds["env"]
         ld_lib_path = tuple(Path(p) for p in kwds["env"]["LD_LIBRARY_PATH"].split(":"))
@@ -745,7 +751,7 @@ def test_afl_refresh_keyboard_interrupt_corpus_collection(afl, mocker, tmp_path)
         if resource_type == ResourceType.CORPUS:
             (corpus_path / "test1").write_text("test")
         elif resource_type == ResourceType.QUEUE:
-            (queues_path / "test2").write_text("test")
+            (queues_path / "test2").write_text("queue")
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource
@@ -788,7 +794,7 @@ def test_afl_refresh_keyboard_interrupt_queue_collection(afl, mocker, tmp_path):
         if target == ResourceType.CORPUS:
             (corpus_path / "test1").write_text("test")
         if target == ResourceType.QUEUE:
-            (queues_path / "test2").write_text("test")
+            (queues_path / "test2").write_text("queue")
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource

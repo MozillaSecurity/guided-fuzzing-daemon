@@ -35,7 +35,14 @@ from .storage import (
     CorpusRefreshContext,
     CorpusSyncer,
 )
-from .utils import LogTee, TempPath, create_envs, open_log_handle, warn_local
+from .utils import (
+    LogTee,
+    TempPath,
+    create_envs,
+    open_log_handle,
+    rename_files_to_hash,
+    warn_local,
+)
 
 LOG = getLogger("gfd.afl")
 POWER_SCHEDS = ("explore", "coe", "lin", "quad", "exploit", "rare")
@@ -176,6 +183,10 @@ def afl_main(
 
             last_stats_report = 0.0
             collect_proc = None
+
+            # Hash and rename all entries in the corpus and queue to avoid duplicates
+            corpus_hashes = rename_files_to_hash(merger.corpus_dir)
+            rename_files_to_hash(merger.queues_dir, prev_dupes=corpus_hashes)
 
             i = 0
             input_dirs = [merger.corpus_dir, merger.queues_dir]

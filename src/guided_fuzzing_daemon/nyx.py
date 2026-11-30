@@ -104,8 +104,8 @@ def nyx_main(
                 )
 
             # Hash and rename all entries in the corpus and queue to avoid duplicates
-            for src_dir in (merger.queues_dir, merger.corpus_dir):
-                rename_files_to_hash(src_dir)
+            corpus_hashes = rename_files_to_hash(merger.corpus_dir)
+            rename_files_to_hash(merger.queues_dir, prev_dupes=corpus_hashes)
 
             log_tee.append(open_log_handle(opts.afl_log_pattern, tmp_base, 0))
 

@@ -633,7 +633,7 @@ def test_nyx_refresh_02(mocker, nyx, tmp_path):
             (corpus_path / "test1").write_text("test")
         if target == ResourceType.QUEUE:
             (queues_path / "config.sh").touch()
-            (queues_path / "test2").write_text("test")
+            (queues_path / "test2").write_text("queue")
             (queues_path / "test3").write_text("test")
         return mocker.DEFAULT
 
@@ -684,7 +684,7 @@ def test_nyx_refresh_keyboard_interrupt_corpus_collection(nyx, mocker, tmp_path)
             (corpus_path / "test1").write_text("test")
         if target == ResourceType.QUEUE:
             (queues_path / "config.sh").touch()
-            (queues_path / "test2").write_text("test")
+            (queues_path / "test2").write_text("queue")
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource
@@ -729,7 +729,7 @@ def test_nyx_refresh_keyboard_interrupt_queue_collection(nyx, mocker, tmp_path):
             (corpus_path / "test1").write_text("test")
         if target == ResourceType.QUEUE:
             (queues_path / "config.sh").touch()
-            (queues_path / "test2").write_text("test")
+            (queues_path / "test2").write_text("queue")
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource

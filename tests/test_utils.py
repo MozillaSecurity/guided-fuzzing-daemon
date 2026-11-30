@@ -285,13 +285,36 @@ def test_rename_files_to_hash(tmp_path):
     (tmp_path / "c").write_text("b")
     (tmp_path / "d").mkdir()
 
-    rename_files_to_hash(tmp_path)
+    result = rename_files_to_hash(tmp_path)
 
     renamed_files = [f for f in tmp_path.iterdir() if f.is_file()]
     assert len(renamed_files) == 2
     for f in renamed_files:
         data = f.read_text()
         assert data in ("a", "b")
+
+    assert result == {
+        hashlib.blake2b(b"a").hexdigest(),
+        hashlib.blake2b(b"b").hexdigest(),
+    }
+
+
+def test_rename_files_to_hash_rm_prev_dupes(tmp_path):
+    """Discard queue inputs whose content already appears in the corpus."""
+    corpus = tmp_path / "corpus"
+    queue = tmp_path / "queue"
+    corpus.mkdir()
+    queue.mkdir()
+    (corpus / "test").write_bytes(b"corpus")
+    (queue / "test").write_bytes(b"queue")
+    (queue / "duplicate").write_bytes(b"corpus")
+
+    corpus_hashes = rename_files_to_hash(corpus)
+    queue_hashes = rename_files_to_hash(queue, prev_dupes=corpus_hashes)
+
+    assert queue_hashes == {hashlib.blake2b(b"queue").hexdigest()}
+    assert {path.name for path in queue.iterdir()} == queue_hashes
+    assert {path.name for path in corpus.iterdir()} == corpus_hashes
 
 
 def test_rename_files_to_hash_file_already_named_correctly(tmp_path, mocker):
@@ -306,7 +329,7 @@ def test_rename_files_to_hash_file_already_named_correctly(tmp_path, mocker):
     # Spy on the rename method to ensure the correctly named file is not renamed
     spy_rename = mocker.spy(Path, "rename")
 
-    rename_files_to_hash(tmp_path)
+    result = rename_files_to_hash(tmp_path)
 
     # The correctly named file should still exist and not have been renamed
     assert previously_hashed.exists()
@@ -316,6 +339,7 @@ def test_rename_files_to_hash_file_already_named_correctly(tmp_path, mocker):
     remaining_files = [f for f in tmp_path.iterdir() if f.is_file()]
     assert len(remaining_files) == 1
     assert remaining_files[0].name == expected_hash
+    assert result == {expected_hash}
 
     # The correctly named file should not have been renamed
     # (spy_rename should not have been called on the correctly named file)
@@ -347,7 +371,7 @@ def test_rename_files_to_hash_dest_exists(tmp_path, monkeypatch):
     original_iterdir = tmp_path.iterdir
     monkeypatch.setattr(Path, "iterdir", mock_iterdir)
 
-    rename_files_to_hash(tmp_path)
+    result = rename_files_to_hash(tmp_path)
 
     result1_path = tmp_path / expected_hash1
     result2_path = tmp_path / expected_hash2
@@ -355,3 +379,4 @@ def test_rename_files_to_hash_dest_exists(tmp_path, monkeypatch):
     assert set(original_iterdir()) == set((result1_path, result2_path))
     assert result1_path.read_text() == content1
     assert result2_path.read_text() == content2
+    assert result == {expected_hash1, expected_hash2}
