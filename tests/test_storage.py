@@ -9,6 +9,7 @@ import io
 import os
 from argparse import Namespace
 from datetime import datetime, timezone
+from hashlib import blake2b
 from pathlib import Path, PurePosixPath
 from shutil import copyfile
 from zipfile import ZipFile
@@ -497,7 +498,8 @@ def test_context_keyboard_interrupt(mocker, tmp_path):
     assert queue_zip_path.exists()
     with ZipFile(queue_zip_path) as zf:
         # Should contain d.bin (the only file not skipped from queues_dir)
-        assert set(zf.namelist()) == {"d.bin"}
+        assert zf.namelist() == [blake2b(b"").hexdigest()]
+        assert zf.read(zf.namelist()[0]) == b""
 
     mock_delete_queues.assert_called_once_with(
         skip_names=(mock_upload_queue.spy_return,)
@@ -995,19 +997,14 @@ def test_syncer_upload_queue(skip_names, tmp_path):
     # Test that upload_queue returns the zip filename
     assert result == f"{corpus.uuid}.zip"
 
-    out_path = tmp_path / "out"
-
-    expected_paths = {out_path / "a", out_path / "b", out_path / "c"}
+    expected_contents = {b"a", b"b", b"c"}
     if not skip_names:
-        expected_paths.add(out_path / "d")
+        expected_contents.add(b"d")
 
-    # Verify zip file contents
-    assert (storage.root / "t_proj" / "queues" / f"{corpus.uuid}.zip").is_file()
-    with ZipFile(storage.root / "t_proj" / "queues" / f"{corpus.uuid}.zip") as zf:
-        zf.extractall(out_path)
-    assert set(out_path.glob("**/*")) == expected_paths
-    for p in expected_paths:
-        assert p.read_text() == p.name
+    with ZipFile(storage.root / "t_proj" / "queues" / result) as zf:
+        assert {entry.filename: zf.read(entry) for entry in zf.infolist()} == {
+            blake2b(data).hexdigest(): data for data in expected_contents
+        }
 
 
 def test_syncer_upload_queue_suffix(tmp_path):
@@ -1024,17 +1021,10 @@ def test_syncer_upload_queue_suffix(tmp_path):
     syncer = CorpusSyncer(storage, corpus, "t_proj", ".bin")
     syncer.upload_queue(skip_names=[])
 
-    out_path = tmp_path / "out"
-
-    expected_paths = {out_path / "b.bin"}
-
-    # Verify zip file contents
-    assert (storage.root / "t_proj" / "queues" / f"{corpus.uuid}.zip").is_file()
     with ZipFile(storage.root / "t_proj" / "queues" / f"{corpus.uuid}.zip") as zf:
-        zf.extractall(out_path)
-    assert set(out_path.glob("**/*")) == expected_paths
-    for p in expected_paths:
-        assert p.read_text() == p.stem
+        name = f"{blake2b(b'b').hexdigest()}.bin"
+        assert zf.namelist() == [name]
+        assert zf.read(name) == b"b"
 
 
 def test_syncer_delete_queues(tmp_path):
@@ -1107,12 +1097,12 @@ def test_syncer_upload_queue_extras(skip_names, tmp_path):
     (q1 / "b").write_text("b")
     (q1 / "c").write_text("c")
     (q1 / "d").write_text("d")
-    # second queue contains 2 files, 1 of which already exists in the first
     q2 = tmp_path / "in2"
     q2.mkdir()
-    (q2 / "d").write_text("d")
-    (q2 / "e").write_text("e")
-    # third queue contains 1 unique file, to show that all queues are uploaded
+    # Same filename as in the primary queue, different content.
+    (q2 / "d").write_text("different d")
+    # Different filename from the primary queue, same content.
+    (q2 / "e").write_text("a")
     q3 = tmp_path / "in3"
     q3.mkdir()
     (q3 / "f").write_text("f")
@@ -1121,24 +1111,14 @@ def test_syncer_upload_queue_extras(skip_names, tmp_path):
 
     syncer = CorpusSyncer(storage, corpus, "t_proj")
     syncer.extra_queues.extend((Corpus(q2), Corpus(q3), Corpus(q4)))
-    syncer.upload_queue(skip_names=skip_names)
+    result = syncer.upload_queue(skip_names=skip_names)
 
-    out_path = tmp_path / "out"
-
-    expected_paths = {
-        out_path / "a",
-        out_path / "b",
-        out_path / "c",
-        out_path / "e",
-        out_path / "f",
-    }
+    expected_contents = {b"a", b"b", b"c", b"f"}
     if not skip_names:
-        expected_paths.add(out_path / "d")
+        expected_contents.update((b"d", b"different d"))
 
-    # Verify zip file contents
-    assert (storage.root / "t_proj" / "queues" / f"{corpus.uuid}.zip").is_file()
-    with ZipFile(storage.root / "t_proj" / "queues" / f"{corpus.uuid}.zip") as zf:
-        zf.extractall(out_path)
-    assert set(out_path.glob("**/*")) == expected_paths
-    for p in expected_paths:
-        assert p.read_text() == p.name
+    with ZipFile(storage.root / "t_proj" / "queues" / result) as zf:
+        assert len(zf.infolist()) == len(expected_contents)
+        assert {entry.filename: zf.read(entry) for entry in zf.infolist()} == {
+            blake2b(data).hexdigest(): data for data in expected_contents
+        }

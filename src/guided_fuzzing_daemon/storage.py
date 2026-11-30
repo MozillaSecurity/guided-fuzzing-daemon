@@ -10,14 +10,16 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+from hashlib import blake2b
 from itertools import chain
 from logging import getLogger
 from pathlib import Path, PurePosixPath
-from shutil import rmtree
+from shutil import copyfileobj, rmtree
+from tempfile import SpooledTemporaryFile
 from time import perf_counter
 from typing import Any
 from uuid import uuid4
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import boto3
 import botocore
@@ -455,6 +457,14 @@ class CorpusSyncer:
         )
 
     def upload_queue(self, skip_names: Iterable[str]) -> str:
+        """Upload unique queue testcases under their content hashes.
+
+        Args:
+            skip_names: Original testcase names to omit before hashing.
+
+        Returns:
+            The uploaded ZIP filename.
+        """
         assert self.project is not None
         start = perf_counter()
 
@@ -469,6 +479,7 @@ class CorpusSyncer:
             ]
             queue_zip_local = tmpd / f"{self.corpus.uuid}.zip"
 
+            seen = set()
             with ZipFile(queue_zip_local, "w", ZIP_DEFLATED) as zfp:
                 for queue in [self.corpus, *self.extra_queues]:
                     if not queue.path.is_dir():
@@ -484,8 +495,32 @@ class CorpusSyncer:
                         if testcase.name in skip_names:
                             continue
 
-                        if self.suffix is None or testcase.suffix == self.suffix:
-                            zfp.write(testcase, arcname=testcase.name)
+                        if self.suffix is not None and testcase.suffix != self.suffix:
+                            continue
+
+                        digest = blake2b()
+                        # Archive the same bytes we hash even if a worker updates
+                        # the input file while uploading.
+                        with (
+                            testcase.open("rb") as source,
+                            SpooledTemporaryFile(
+                                max_size=1024 * 1024, dir=str(tmpd)
+                            ) as data,
+                        ):
+                            while chunk := source.read(1024 * 1024):
+                                digest.update(chunk)
+                                data.write(chunk)
+
+                            name = digest.hexdigest()
+                            if name in seen:
+                                continue
+                            member = ZipInfo(name + (self.suffix or ""))
+                            member.compress_type = ZIP_DEFLATED
+                            member.file_size = data.tell()
+                            data.seek(0)
+                            with zfp.open(member, "w") as output:
+                                copyfileobj(data, output)
+                            seen.add(name)
                             uploaded += 1
 
             queue_zip_remote.upload_from_file(queue_zip_local, True)
