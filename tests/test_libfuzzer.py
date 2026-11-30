@@ -476,6 +476,7 @@ def test_libfuzzer_refresh_01(libf, mocker, tmp_path):
             ResourceType.QUEUE,
             mocker.ANY,
             seen_hashes=set(),
+            skipped_hashes=set(),
             preserve_names=frozenset(),
             exclude_names=frozenset(),
         ),

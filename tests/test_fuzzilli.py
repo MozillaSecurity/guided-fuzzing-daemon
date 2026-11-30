@@ -430,6 +430,7 @@ def test_fuzzilli_09(fuzzilli, mocker, tmp_path):
             ResourceType.QUEUE,
             mocker.ANY,
             seen_hashes=set(),
+            skipped_hashes=set(),
             preserve_names=frozenset(),
             exclude_names=frozenset(),
         ),

@@ -15,6 +15,7 @@ from functools import partial
 from hashlib import blake2b
 from itertools import chain
 from logging import getLogger
+from os import link
 from pathlib import Path, PurePosixPath
 from shutil import copyfileobj, rmtree
 from tempfile import SpooledTemporaryFile, TemporaryDirectory
@@ -562,6 +563,8 @@ class CorpusSyncer:
         seen_hashes: set[str],
         preserve_names: frozenset[str],
         exclude_names: frozenset[str],
+        *,
+        skipped_hashes: set[str] | None,
     ) -> tuple[int, int]:
         """Extract testcases into a private refresh directory by content hash.
 
@@ -572,6 +575,7 @@ class CorpusSyncer:
             seen_hashes: Names of testcases already extracted this refresh.
             preserve_names: Metadata filenames to retain under their original names.
             exclude_names: Original basenames to skip before hashing.
+            skipped_hashes: Records duplicates that are absent from dest.
 
         Returns:
             Counts of inputs encountered and files installed.
@@ -611,6 +615,8 @@ class CorpusSyncer:
             suffix = self.suffix if name.suffix == self.suffix else ""
             testcase_name = f"{digest.hexdigest()}{suffix}"
             if testcase_name in seen_hashes:
+                if skipped_hashes is not None and not (dest / testcase_name).is_file():
+                    skipped_hashes.add(testcase_name)
                 return False
             scratch.rename(dest / testcase_name)
             seen_hashes.add(testcase_name)
@@ -647,6 +653,7 @@ class CorpusSyncer:
         seen_hashes: set[str] | None = None,
         preserve_names: frozenset[str] = frozenset(),
         exclude_names: frozenset[str] = frozenset(),
+        skipped_hashes: set[str] | None = None,
     ) -> int:
         """Download corpus or queue inputs.
 
@@ -657,6 +664,7 @@ class CorpusSyncer:
                 extracting refresh inputs. None preserves archive names and paths.
             preserve_names: Metadata filenames to preserve when hashing.
             exclude_names: Original basenames to skip when hashing.
+            skipped_hashes: Records content-based names of duplicates absent from dest.
 
         Returns:
             Number of inputs encountered, including duplicates.
@@ -718,6 +726,7 @@ class CorpusSyncer:
                     seen_hashes,
                     preserve_names,
                     exclude_names,
+                    skipped_hashes=skipped_hashes,
                 )
                 total += entries
                 duplicates = entries - extracted
@@ -766,6 +775,7 @@ class CorpusRefreshContext:
         self.exit_code: int | None = None
         self.suffix = suffix
         self.extra_files = tuple(extra_files)
+        self._shared_hashes: set[str] = set()
 
         self.refresh_stats = StatAggregator()
         self.refresh_stats.add_field("queue_files", GeneratedField())
@@ -825,6 +835,7 @@ class CorpusRefreshContext:
             queue_size = download_resource(
                 ResourceType.QUEUE,
                 self.queues_dir,
+                skipped_hashes=self._shared_hashes,
             )
             self.refresh_stats.fields["queue_files"].update(queue_size)
 
@@ -892,17 +903,20 @@ class CorpusRefreshContext:
                 if not update_post_stats(updated_tests_dir):
                     self.exit_code = 2
                     return None
-                upload_corpus()
+                traces_dir = self.updated_tests_dir / ".traces"
+                if traces_dir.exists() and traces_dir.is_dir():
+                    trace_names = {f.name for f in traces_dir.iterdir() if f.is_file()}
+                else:
+                    trace_names = set()
+                # The minimizer receives shared inputs through the corpus directory.
+                for name in self._shared_hashes - trace_names:
+                    link(self.corpus_dir / name, self.queues_dir / name)
 
+                upload_corpus()
                 LOG.info("Pruning queues and uploading to %s/queues/", self.cloud_path)
                 queue_syncer = CorpusSyncer(
                     self.storage, Corpus(self.queues_dir), self.project, self.suffix
                 )
-                traces_dir = self.updated_tests_dir / ".traces"
-                if traces_dir.exists() and traces_dir.is_dir():
-                    trace_names = [f.name for f in traces_dir.iterdir() if f.is_file()]
-                else:
-                    trace_names = []
                 queue_path = queue_syncer.upload_queue(skip_names=trace_names)
                 queue_syncer.delete_queues(skip_names=(queue_path,))
             return None

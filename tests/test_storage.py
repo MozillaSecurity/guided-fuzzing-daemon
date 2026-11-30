@@ -511,6 +511,56 @@ def test_context_keyboard_interrupt(mocker, tmp_path):
     assert stats["corpus_post"] == "3"
 
 
+def test_context_keyboard_interrupt_preserves_untraced_shared_inputs(tmp_path):
+    """Keep queued copies of shared inputs that never produced a trace."""
+    storage = LocalTestStorageProvider(tmp_path / "cloud")
+    corpus = storage.root / "project" / "corpus"
+    queues = storage.root / "project" / "queues"
+    corpus.mkdir(parents=True)
+    queues.mkdir()
+    with ZipFile(corpus / "corpus.zip", "w") as archive:
+        archive.writestr("seed", b"kept")
+        archive.writestr("traced", b"shared traced")
+        archive.writestr("pending", b"shared pending")
+        archive.writestr("corpus-only", b"corpus only")
+    with ZipFile(queues / "worker.zip", "w") as archive:
+        archive.writestr("trace-copy", b"shared traced")
+        archive.writestr("pending-copy", b"shared pending")
+        archive.writestr("queue-only", b"queue only")
+        archive.writestr("queue-copy", b"queue only")
+
+    opts = Namespace(
+        project="project",
+        provider="s3",
+        bucket="test",
+        stats=None,
+        corpus_refresh=tmp_path / "refresh",
+    )
+    with pytest.raises(KeyboardInterrupt):
+        with CorpusRefreshContext(opts, storage, separate_corpus=True) as refresh:
+            assert {path.read_bytes() for path in refresh.queues_dir.iterdir()} == {
+                b"queue only",
+            }
+            traces = refresh.updated_tests_dir / ".traces"
+            traces.mkdir()
+            (traces / blake2b(b"shared traced").hexdigest()).touch()
+            (refresh.updated_tests_dir / "seed").write_bytes(b"kept")
+            raise KeyboardInterrupt
+
+    with ZipFile(corpus / "corpus.zip") as archive:
+        assert archive.namelist() == ["seed"]
+        assert archive.read("seed") == b"kept"
+    (queue_zip,) = queues.iterdir()
+    assert queue_zip.name != "worker.zip"
+    with ZipFile(queue_zip) as archive:
+        assert {
+            entry.filename: archive.read(entry) for entry in archive.infolist()
+        } == {
+            blake2b(data).hexdigest(): data
+            for data in (b"shared pending", b"queue only")
+        }
+
+
 def test_gcsfile_01(gcsfile):
     """test GCSFile.refresh()"""
     assert gcsfile._modified is None  # pylint: disable=protected-access
