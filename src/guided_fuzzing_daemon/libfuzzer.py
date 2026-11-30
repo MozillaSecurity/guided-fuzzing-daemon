@@ -70,7 +70,7 @@ class LibFuzzerMonitor(Thread):
         assert stderr is not None
         self.process_stderr = stderr
         self.trace: list[str] = []
-        self.stderr: deque[str] = deque([], 128)
+        self.stderr: deque[str] = deque(maxlen=128)
         self.in_trace = False
         self.testcase: Path | None = None
         self.kill_on_oom = kill_on_oom

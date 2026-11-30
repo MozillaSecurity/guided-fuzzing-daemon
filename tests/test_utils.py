@@ -234,9 +234,10 @@ def test_logtee_2(mocker, tmp_path):
     lt = LogTee(False, 1)
     assert lt.pattern is None
     pat = re.compile(r"")
-    with (tmp_path / "test1.txt").open("w") as f1, (tmp_path / "test2.txt").open(
-        "w"
-    ) as f2:
+    with (
+        (tmp_path / "test1.txt").open("w") as f1,
+        (tmp_path / "test2.txt").open("w") as f2,
+    ):
         lt.append(f1)
         assert lf.call_args_list == [mocker.call(f1, "[0] ")]
         # TODO: mocker doesn't give an easy way to distinguish multiple return values

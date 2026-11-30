@@ -5,11 +5,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections import OrderedDict
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from math import isnan
 from pathlib import Path
 from time import time
-from typing import Any, Iterable
+from typing import Any
 
 from fasteners import InterProcessLock
 from psutil import cpu_count, cpu_percent, disk_usage, virtual_memory
@@ -483,9 +484,10 @@ class StatAggregator:
             len(name) for name, value in self.fields.items() if not value.hidden
         )
 
-        with InterProcessLock(outfile.parent / f"{outfile.name}.lock"), open(
-            outfile, "w", encoding="utf-8"
-        ) as out_fp:
+        with (
+            InterProcessLock(outfile.parent / f"{outfile.name}.lock"),
+            open(outfile, "w", encoding="utf-8") as out_fp,
+        ):
             for name, val in self.fields.items():
                 if val.hidden:
                     continue

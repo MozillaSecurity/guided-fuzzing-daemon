@@ -6,6 +6,7 @@ from __future__ import annotations
 import sys
 from abc import ABC, abstractmethod
 from argparse import Namespace
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -14,7 +15,7 @@ from logging import getLogger
 from pathlib import Path, PurePosixPath
 from shutil import rmtree
 from time import perf_counter
-from typing import Any, Iterable, Iterator
+from typing import Any
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
