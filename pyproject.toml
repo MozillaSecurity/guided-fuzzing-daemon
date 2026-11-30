@@ -82,6 +82,9 @@ warn_unused_ignores = false
 [tool.pylint.format]
 max-line-length = 88
 
+[tool.pylint.basic]
+good-names-rgxs = ["^HAVE_GETLOADAVG$"]
+
 [tool.pylint.messages_control]
 disable = [
     "duplicate-code",
