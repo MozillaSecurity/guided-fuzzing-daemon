@@ -13,7 +13,6 @@ from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from copy import copy
-from itertools import chain
 from logging import getLogger
 from math import log10
 from pathlib import Path
@@ -31,6 +30,30 @@ if sys.version_info[:2] < (3, 12):
 THREAD_WORKERS = 16
 
 LOG = getLogger("gfd.utils")
+
+AFL_CMIN_METADATA = frozenset(
+    {
+        "cmdline",
+        "fastresume.bin",
+        "fuzz_bitmap",
+        "fuzzer_setup",
+        "fuzzer_stats",
+        "plot_data",
+        "target_hash",
+    }
+)
+
+
+def afl_cmin_input_dir(src_dir: Path) -> Path:
+    """Return the input subtree selected by the deployed afl-cmin wrapper."""
+    selected = src_dir
+    default_dir = selected / "default"
+    if default_dir.is_dir():
+        selected = default_dir
+    queue_dir = selected / "queue"
+    if queue_dir.is_dir():
+        selected = queue_dir
+    return selected
 
 
 def apply_transform(script_path: Path, testcase_path: Path) -> Path:
@@ -325,6 +348,7 @@ def open_log_handle(pattern: str | None, tmp_base: Path, idx: int) -> TextIO:
 def rename_files_to_hash(
     src_dir: Path,
     prev_dupes: Iterable[str] | None = None,
+    ignored_names: Iterable[str] = (),
 ) -> frozenset[str]:
     """Rename files to their content hashes and remove duplicate inputs.
 
@@ -337,42 +361,85 @@ def rename_files_to_hash(
     """
     prev_dupes = frozenset(prev_dupes or [])
 
-    total = 0
-    dupes = 0
+    ignored_names = frozenset(ignored_names)
+    src_dir = afl_cmin_input_dir(src_dir)
+    files = [
+        path
+        for path in src_dir.rglob("*")
+        if path.is_file() and path.name not in ignored_names
+    ]
     hashes_seen = set(prev_dupes)
-    exclude_hashes = set()
-    retry_queue: list[Path] = []
-
-    for file_path in chain(src_dir.iterdir(), retry_queue):
-        if not file_path.is_file() or file_path.name in exclude_hashes:
-            continue
-
+    entries: list[tuple[Path, str]] = []
+    dupes = 0
+    for file_path in files:
         hasher = hashlib.blake2b()
         with file_path.open("rb") as f:
             while chunk := f.read(1_048_576):
                 hasher.update(chunk)
         hash_value = hasher.hexdigest()
 
-        if hash_value not in hashes_seen:
-            new_path = file_path.parent / hash_value
-            if new_path == file_path:
-                hashes_seen.add(hash_value)
-            elif not new_path.exists():
-                hashes_seen.add(hash_value)
-                file_path.rename(file_path.parent / hash_value)
-                # add new hash to exclude_hashes so that if it is returned
-                # by `iterdir`, it won't be included in `total`
-                exclude_hashes.add(hash_value)
-            else:
-                # file needs to be renamed, but the target already exists!
-                # put it at the end of the queue so the target can be renamed first
-                retry_queue.append(file_path)
-                continue
+        entries.append((file_path, hash_value))
+
+    # Resolve duplicates first, preferring a file already at its final path.
+    retained: dict[str, Path] = {}
+    removed: list[Path] = []
+    for path, digest in entries:
+        if digest in hashes_seen:
+            removed.append(path)
+            dupes += 1
+        elif digest not in retained:
+            retained[digest] = path
+        elif path == src_dir / digest:
+            removed.append(retained[digest])
+            retained[digest] = path
+            dupes += 1
         else:
-            file_path.unlink()
+            removed.append(path)
             dupes += 1
 
-        total += 1
+    source_paths = set(files)
+    for digest in retained:
+        destination = src_dir / digest
+        if destination.exists() and destination not in source_paths:
+            raise IsADirectoryError(destination)
+
+    # Stage all moving files so cycles (A needs B's name, B needs A's name)
+    # cannot block progress. Roll back staged files if any rename fails.
+    staged: dict[Path, Path] = {}
+    completed: dict[Path, Path] = {}
+    try:
+        final_sources = {
+            source for digest, source in retained.items() if source == src_dir / digest
+        }
+        for source in files:
+            if source not in final_sources:
+                temporary = source.with_name(f".gfd-rename-{len(staged)}")
+                while temporary.exists():
+                    temporary = temporary.with_name(temporary.name + "-")
+                source.rename(temporary)
+                staged[source] = temporary
+        for digest, source in retained.items():
+            temporary = staged.get(source, source)
+            destination = src_dir / digest
+            if temporary != destination:
+                temporary.rename(destination)
+                completed[source] = destination
+        for path in removed:
+            staged_path = staged.get(path)
+            if staged_path is not None:
+                staged_path.unlink()
+    except Exception:
+        for source, destination in reversed(list(completed.items())):
+            temporary = staged.get(source, source)
+            if destination.exists() and not temporary.exists():
+                destination.rename(temporary)
+        for source, temporary in reversed(list(staged.items())):
+            if temporary.exists() and not source.exists():
+                temporary.rename(source)
+        raise
+
+    hashes_seen.update(retained)
+    total = len(entries)
 
     LOG.info("Deduped %d/%d files in %s", dupes, total, src_dir)
 

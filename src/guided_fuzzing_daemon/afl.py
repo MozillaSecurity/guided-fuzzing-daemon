@@ -36,8 +36,10 @@ from .storage import (
     CorpusSyncer,
 )
 from .utils import (
+    AFL_CMIN_METADATA,
     LogTee,
     TempPath,
+    afl_cmin_input_dir,
     create_envs,
     open_log_handle,
     rename_files_to_hash,
@@ -185,14 +187,26 @@ def afl_main(
             collect_proc = None
 
             # Hash and rename all entries in the corpus and queue to avoid duplicates
-            corpus_hashes = rename_files_to_hash(merger.corpus_dir)
-            rename_files_to_hash(merger.queues_dir, prev_dupes=corpus_hashes)
+            corpus_hashes = rename_files_to_hash(
+                merger.corpus_dir, ignored_names=AFL_CMIN_METADATA
+            )
+            rename_files_to_hash(
+                merger.queues_dir,
+                prev_dupes=corpus_hashes,
+                ignored_names=AFL_CMIN_METADATA,
+            )
+            merger.queue_upload_dir = afl_cmin_input_dir(merger.queues_dir)
 
             i = 0
             input_dirs = [merger.corpus_dir, merger.queues_dir]
             try:
                 for i, input_dir in enumerate(input_dirs):
-                    if not any(f.is_file() for f in input_dir.iterdir()):
+                    if not any(
+                        f.is_file()
+                        and f.name not in AFL_CMIN_METADATA
+                        and f.stat().st_size > 0
+                        for f in afl_cmin_input_dir(input_dir).iterdir()
+                    ):
                         continue
                     # pylint: disable=consider-using-with
                     collect_proc = Popen(
@@ -239,7 +253,9 @@ def afl_main(
             finally:
                 if i > 0:
                     trace_path = merger.updated_tests_dir / ".traces"
-                    if not any(f.is_file() for f in trace_path.iterdir()):
+                    if not trace_path.is_dir() or not any(
+                        f.is_file() for f in trace_path.iterdir()
+                    ):
                         LOG.error("No results found in the test directory!")
                     else:
                         # pylint: disable=consider-using-with

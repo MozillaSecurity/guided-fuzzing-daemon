@@ -16,9 +16,11 @@ import pytest
 from FTB.ProgramConfiguration import ProgramConfiguration
 
 from guided_fuzzing_daemon.utils import (
+    AFL_CMIN_METADATA,
     Executor,
     LogFile,
     LogTee,
+    afl_cmin_input_dir,
     create_envs,
     open_log_handle,
     rename_files_to_hash,
@@ -380,3 +382,91 @@ def test_rename_files_to_hash_dest_exists(tmp_path, monkeypatch):
     assert result1_path.read_text() == content1
     assert result2_path.read_text() == content2
     assert result == {expected_hash1, expected_hash2}
+
+
+def test_rename_files_to_hash_swapped_destinations(tmp_path):
+    content_a = b"cycle a"
+    content_b = b"cycle b"
+    hash_a = hashlib.blake2b(content_a).hexdigest()
+    hash_b = hashlib.blake2b(content_b).hexdigest()
+    (tmp_path / hash_b).write_bytes(content_a)
+    (tmp_path / hash_a).write_bytes(content_b)
+
+    assert rename_files_to_hash(tmp_path) == {hash_a, hash_b}
+    assert (tmp_path / hash_a).read_bytes() == content_a
+    assert (tmp_path / hash_b).read_bytes() == content_b
+
+
+def test_rename_files_to_hash_destination_is_directory(tmp_path):
+    content = b"blocked destination"
+    digest = hashlib.blake2b(content).hexdigest()
+    source = tmp_path / "source"
+    source.write_bytes(content)
+    destination = tmp_path / digest
+    destination.mkdir()
+
+    with pytest.raises(IsADirectoryError):
+        rename_files_to_hash(tmp_path)
+
+    assert source.read_bytes() == content
+    assert destination.is_dir()
+
+
+def test_rename_files_to_hash_ignores_afl_metadata(tmp_path):
+    for name in AFL_CMIN_METADATA:
+        (tmp_path / name).write_text(name)
+    (tmp_path / "seed").write_text("seed")
+
+    assert rename_files_to_hash(tmp_path, ignored_names=AFL_CMIN_METADATA) == {
+        hashlib.blake2b(b"seed").hexdigest()
+    }
+    assert {path.name for path in tmp_path.iterdir()} == AFL_CMIN_METADATA | {
+        hashlib.blake2b(b"seed").hexdigest()
+    }
+
+
+def test_rename_files_to_hash_flattens_nested_seeds(tmp_path):
+    (tmp_path / "top").write_bytes(b"duplicate")
+    nested = tmp_path / "archive" / "suite"
+    nested.mkdir(parents=True)
+    (nested / "duplicate").write_bytes(b"duplicate")
+    (nested / "new").write_bytes(b"unique")
+    metadata = nested / "fuzzer_stats"
+    metadata.write_text("keep metadata")
+
+    result = rename_files_to_hash(tmp_path, ignored_names=AFL_CMIN_METADATA)
+    duplicate_hash = hashlib.blake2b(b"duplicate").hexdigest()
+    unique_hash = hashlib.blake2b(b"unique").hexdigest()
+
+    assert result == {duplicate_hash, unique_hash}
+    assert (tmp_path / duplicate_hash).read_bytes() == b"duplicate"
+    assert (tmp_path / unique_hash).read_bytes() == b"unique"
+    assert metadata.read_text() == "keep metadata"
+    assert (tmp_path / "archive" / "suite").is_dir()
+
+
+def test_rename_files_to_hash_preserves_afl_layout_and_selects_effective_dir(tmp_path):
+    queue_seed = tmp_path / "queue" / "seed"
+    default_seed = tmp_path / "default" / "queue" / "seed"
+    queue_seed.parent.mkdir()
+    default_seed.parent.mkdir(parents=True)
+    queue_seed.write_bytes(b"queue seed")
+    default_seed.write_bytes(b"default seed")
+
+    rename_files_to_hash(tmp_path)
+
+    assert afl_cmin_input_dir(tmp_path) == tmp_path / "default" / "queue"
+    assert (tmp_path / "queue" / "seed").read_bytes() == b"queue seed"
+    assert (
+        tmp_path / "default" / "queue" / hashlib.blake2b(b"default seed").hexdigest()
+    ).read_bytes() == b"default seed"
+
+
+def test_afl_cmin_input_dir_precedence(tmp_path):
+    assert afl_cmin_input_dir(tmp_path) == tmp_path
+    (tmp_path / "queue").mkdir()
+    assert afl_cmin_input_dir(tmp_path) == tmp_path / "queue"
+    (tmp_path / "default").mkdir()
+    assert afl_cmin_input_dir(tmp_path) == tmp_path / "default"
+    (tmp_path / "default" / "queue").mkdir()
+    assert afl_cmin_input_dir(tmp_path) == tmp_path / "default" / "queue"

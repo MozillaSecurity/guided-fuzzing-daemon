@@ -30,8 +30,10 @@ from .storage import (
     CorpusSyncer,
 )
 from .utils import (
+    AFL_CMIN_METADATA,
     LogTee,
     TempPath,
+    afl_cmin_input_dir,
     create_envs,
     open_log_handle,
     rename_files_to_hash,
@@ -94,18 +96,34 @@ def nyx_main(
             LogTee(opts.afl_hide_logs, opts.instances) as log_tee,
         ):
             # Copy config.sh to sharedir
-            for src_dir in (merger.queues_dir, merger.corpus_dir):
-                if (src_dir / "config.sh").exists():
-                    move(src_dir / "config.sh", config_file)
-                    break
-            else:
+            selected_config = next(
+                (
+                    src_dir / "config.sh"
+                    for src_dir in (merger.queues_dir, merger.corpus_dir)
+                    if (src_dir / "config.sh").is_file()
+                ),
+                None,
+            )
+            if selected_config is None:
                 raise RuntimeError(
                     "Cannot refresh corpus without config.sh file. Aborting..."
                 )
+            move(selected_config, config_file)
+            for src_dir in (merger.queues_dir, merger.corpus_dir):
+                remaining_config = src_dir / "config.sh"
+                if remaining_config.exists():
+                    remaining_config.unlink()
 
             # Hash and rename all entries in the corpus and queue to avoid duplicates
-            corpus_hashes = rename_files_to_hash(merger.corpus_dir)
-            rename_files_to_hash(merger.queues_dir, prev_dupes=corpus_hashes)
+            corpus_hashes = rename_files_to_hash(
+                merger.corpus_dir, ignored_names=AFL_CMIN_METADATA
+            )
+            rename_files_to_hash(
+                merger.queues_dir,
+                prev_dupes=corpus_hashes,
+                ignored_names=AFL_CMIN_METADATA,
+            )
+            merger.queue_upload_dir = afl_cmin_input_dir(merger.queues_dir)
 
             log_tee.append(open_log_handle(opts.afl_log_pattern, tmp_base, 0))
 
@@ -134,7 +152,12 @@ def nyx_main(
             i = 0
             try:
                 for i, input_dir in enumerate((merger.corpus_dir, merger.queues_dir)):
-                    if not any(f.is_file() for f in input_dir.iterdir()):
+                    if not any(
+                        f.is_file()
+                        and f.name not in AFL_CMIN_METADATA
+                        and f.stat().st_size > 0
+                        for f in afl_cmin_input_dir(input_dir).iterdir()
+                    ):
                         continue
                     with ForceClosingPopen(
                         [
@@ -176,7 +199,9 @@ def nyx_main(
             finally:
                 if i > 0:
                     trace_path = merger.updated_tests_dir / ".traces"
-                    if not any(f.is_file() for f in trace_path.iterdir()):
+                    if not trace_path.is_dir() or not any(
+                        f.is_file() for f in trace_path.iterdir()
+                    ):
                         LOG.error("No results found in the test directory!")
                     else:
                         with ForceClosingPopen(

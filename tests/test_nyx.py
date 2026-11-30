@@ -608,7 +608,8 @@ def test_nyx_refresh_01(mocker, nyx, tmp_path):
     assert nyx.ret_main() == 2
 
 
-def test_nyx_refresh_02(mocker, nyx, tmp_path):
+@pytest.mark.parametrize("queue_has_unique", [True, False])
+def test_nyx_refresh_02(mocker, nyx, tmp_path, queue_has_unique):
     """nyx corpus refresh"""
     # setup
     refresh_path = tmp_path / "refresh"
@@ -629,12 +630,13 @@ def test_nyx_refresh_02(mocker, nyx, tmp_path):
 
     def download_resource(target: ResourceType, _dest=None):
         if target == ResourceType.CORPUS:
-            (corpus_path / "config.sh").touch()
+            (corpus_path / "config.sh").write_text("corpus config")
             (corpus_path / "test1").write_text("test")
         if target == ResourceType.QUEUE:
-            (queues_path / "config.sh").touch()
-            (queues_path / "test2").write_text("queue")
+            (queues_path / "config.sh").write_text("queue config")
+            (queues_path / "test2").write_text("queue" if queue_has_unique else "test")
             (queues_path / "test3").write_text("test")
+            (queues_path / "empty").touch()
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource
@@ -652,16 +654,21 @@ def test_nyx_refresh_02(mocker, nyx, tmp_path):
 
     # check
     assert result == 0
+    assert (nyx.sharedir / "config.sh").read_text() == "queue config"
+    assert not (corpus_path / "config.sh").exists()
+    assert not (queues_path / "config.sh").exists()
     assert syncer.return_value.method_calls == [
         mocker.call.download_resource(ResourceType.CORPUS, corpus_path),
         mocker.call.download_resource(ResourceType.QUEUE, queues_path),
         mocker.call.upload_corpus(),
         mocker.call.delete_queues(),
     ]
-    assert stats.return_value.write_file.call_count == 3
+    assert stats.return_value.write_file.call_count == (3 if queue_has_unique else 2)
 
     # check that duplicate queue entries were discarded
-    assert len(set(queues_path.iterdir())) == 1
+    assert len([path for path in queues_path.iterdir() if path.is_file()]) == (
+        2 if queue_has_unique else 1
+    )
 
 
 def test_nyx_refresh_keyboard_interrupt_corpus_collection(nyx, mocker, tmp_path):

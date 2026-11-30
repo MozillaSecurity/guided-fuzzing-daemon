@@ -2,6 +2,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+import hashlib
 from itertools import chain, count, repeat
 from os import chdir
 from pathlib import Path, PurePosixPath
@@ -662,7 +663,8 @@ def test_afl_refresh_01(afl, mocker, tmp_path):
     assert afl.ret_main() == 2
 
 
-def test_afl_refresh_02(afl, mocker, tmp_path):
+@pytest.mark.parametrize("queue_case", ["distinct", "duplicate_empty", "nested_unique"])
+def test_afl_refresh_02(afl, mocker, tmp_path, queue_case):
     """AFL corpus refresh"""
     # setup
     refresh_path = tmp_path / "refresh"
@@ -680,18 +682,31 @@ def test_afl_refresh_02(afl, mocker, tmp_path):
         if resource_type == ResourceType.CORPUS:
             (corpus_path / "test1").write_text("test")
         elif resource_type == ResourceType.QUEUE:
-            (queues_path / "test1").write_text("queue")
+            (queues_path / "test1").write_text(
+                "queue" if queue_case == "distinct" else "test"
+            )
             (queues_path / "duplicate").write_text("test")
+            (queues_path / "empty").touch()
+            if queue_case == "nested_unique":
+                (queues_path / "suite").mkdir()
+                (queues_path / "suite" / "test1").write_text("nested")
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource
 
     def fake_run(*_args, **kwds):
         corpus_files = {p.name: p.read_text() for p in corpus_path.iterdir()}
-        queue_files = {p.name: p.read_text() for p in queues_path.iterdir()}
+        queue_files = {
+            p.name: p.read_text() for p in queues_path.iterdir() if p.is_file()
+        }
         assert set(corpus_files).isdisjoint(queue_files)
         assert list(corpus_files.values()) == ["test"]
-        assert list(queue_files.values()) == ["queue"]
+        expected_queue = {
+            "distinct": {"queue", ""},
+            "duplicate_empty": {""},
+            "nested_unique": {"", "nested"},
+        }[queue_case]
+        assert set(queue_files.values()) == expected_queue
         assert "env" in kwds
         assert "LD_LIBRARY_PATH" in kwds["env"]
         ld_lib_path = tuple(Path(p) for p in kwds["env"]["LD_LIBRARY_PATH"].split(":"))
@@ -723,13 +738,27 @@ def test_afl_refresh_02(afl, mocker, tmp_path):
 
     # check
     assert result == 0
+    collection_calls = [
+        call.args[0] for call in afl.popen.call_args_list if "-c" in call.args[0]
+    ]
+    assert set(_get_path_args("-i", collection_calls[0])) == {corpus_path}
+    expected_queue_calls = 0 if queue_case == "duplicate_empty" else 1
+    assert len(collection_calls) == 1 + expected_queue_calls
+    if queue_case == "nested_unique":
+        queue_input = next(_get_path_args("-i", collection_calls[1]))
+        assert queue_input == queues_path
+        assert hashlib.blake2b(b"nested").hexdigest() in {
+            path.name for path in queues_path.iterdir()
+        }
     assert syncer.return_value.method_calls == [
         mocker.call.download_resource(ResourceType.CORPUS, corpus_path),
         mocker.call.download_resource(ResourceType.QUEUE, queues_path),
         mocker.call.upload_corpus(),
         mocker.call.delete_queues(),
     ]
-    assert stats.return_value.write_file.call_count == 3
+    assert stats.return_value.write_file.call_count == (
+        2 if queue_case == "duplicate_empty" else 3
+    )
 
 
 def test_afl_refresh_keyboard_interrupt_corpus_collection(afl, mocker, tmp_path):

@@ -608,6 +608,7 @@ class CorpusRefreshContext:
         self.refresh_stats.add_sys_stats()
 
         self.queues_dir = opts.corpus_refresh / "queues"
+        self.queue_upload_dir = self.queues_dir
         self.queues_dir.mkdir(parents=True, exist_ok=True)
 
         self.corpus_dir = self.queues_dir
@@ -700,7 +701,10 @@ class CorpusRefreshContext:
 
                 LOG.info("Pruning queues and uploading to %s/queues/", self.cloud_path)
                 queue_syncer = CorpusSyncer(
-                    self.storage, Corpus(self.queues_dir), self.project, self.suffix
+                    self.storage,
+                    Corpus(self.queue_upload_dir),
+                    self.project,
+                    self.suffix,
                 )
                 traces_dir = self.updated_tests_dir / ".traces"
                 if traces_dir.exists() and traces_dir.is_dir():
