@@ -5,6 +5,7 @@
 from itertools import chain, count, repeat
 from os import chdir
 from pathlib import Path, PurePosixPath
+from signal import SIGKILL, SIGTERM
 from subprocess import TimeoutExpired
 from types import SimpleNamespace
 
@@ -747,10 +748,6 @@ def test_afl_refresh_keyboard_interrupt_corpus_collection(afl, mocker, tmp_path)
     afl.args.corpus_refresh = refresh_path
     (afl.aflbindir / "afl-cmin.awk").touch()
 
-    def fake_run(*_args, **_kwargs):
-        # Raise KeyboardInterrupt on first iteration
-        raise KeyboardInterrupt()
-
     def download_resource(resource_type, dest_path, **_kwargs):
         if resource_type == ResourceType.CORPUS:
             (dest_path / "test1").write_text("test")
@@ -759,13 +756,31 @@ def test_afl_refresh_keyboard_interrupt_corpus_collection(afl, mocker, tmp_path)
         return mocker.DEFAULT
 
     syncer.return_value.download_resource.side_effect = download_resource
-    afl.popen.side_effect = fake_run
+    afl.popen.side_effect = None
+    collector = afl.popen.return_value
+    collector.pid = 12345
+    collector.poll.side_effect = KeyboardInterrupt()
+    collector.wait.side_effect = [
+        TimeoutExpired("afl-cmin", 2),
+        TimeoutExpired("afl-cmin", 5),
+        -SIGKILL,
+    ]
+    killpg = mocker.patch("guided_fuzzing_daemon.afl.os.killpg")
 
     with pytest.raises(KeyboardInterrupt):
         afl.ret_main()
 
     # Verify that afl-cmin was never run on queues
     assert afl.popen.call_count == 1
+    assert killpg.call_args_list == [
+        mocker.call(collector.pid, SIGTERM),
+        mocker.call(collector.pid, SIGKILL),
+    ]
+    assert collector.wait.call_args_list == [
+        mocker.call(timeout=2),
+        mocker.call(timeout=5),
+        mocker.call(),
+    ]
 
     # Verify upload corpus was never called
     assert syncer.return_value.upload_corpus.call_count == 0

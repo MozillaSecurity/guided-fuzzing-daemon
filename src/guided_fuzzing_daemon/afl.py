@@ -7,6 +7,7 @@ import os
 import re
 import signal
 from argparse import Namespace
+from contextlib import suppress
 from logging import getLogger
 from pathlib import Path
 from random import choice
@@ -204,6 +205,7 @@ def afl_main(
                         for f in input_dir.iterdir()
                     ):
                         continue
+                    collect_proc = None
                     # pylint: disable=consider-using-with
                     collect_proc = Popen(
                         [
@@ -234,17 +236,23 @@ def afl_main(
                     assert not collect_proc.wait()
 
             except KeyboardInterrupt:
-                if i == 0:
-                    LOG.warning("Interrupt detected during initial corpus processing")
-                    raise
-
-                LOG.warning("Interrupt detected - processing the results we have")
                 if collect_proc is not None:
                     try:
                         collect_proc.wait(timeout=2)
                     except TimeoutExpired:
-                        os.killpg(os.getpgid(collect_proc.pid), signal.SIGTERM)
-                        collect_proc.wait(timeout=5)
+                        # start_new_session makes the collector PID its group ID.
+                        with suppress(ProcessLookupError):
+                            os.killpg(collect_proc.pid, signal.SIGTERM)
+                        try:
+                            collect_proc.wait(timeout=5)
+                        except TimeoutExpired:
+                            with suppress(ProcessLookupError):
+                                os.killpg(collect_proc.pid, signal.SIGKILL)
+                            collect_proc.wait()
+                if i == 0:
+                    LOG.warning("Interrupt detected during initial corpus processing")
+                else:
+                    LOG.warning("Interrupt detected - processing the results we have")
                 raise
             finally:
                 if i > 0:
