@@ -1109,7 +1109,7 @@ def test_syncer_download_queue_zip_name_collisions(tmp_path):
     assert (
         syncer.download_resource(
             ResourceType.QUEUE,
-            seen_testcase_names=set(),
+            seen_hashes=set(),
             preserve_names=frozenset({"config.sh"}),
         )
         == 6
@@ -1138,16 +1138,21 @@ def test_refresh_merges_hashed_corpus_and_queue(tmp_path, separate_corpus):
     queues.mkdir()
     (corpus / "loose-seed").write_bytes(b"loose")
     (corpus / "plot_data").write_bytes(b"loose AFL metadata")
+    (corpus / ".hidden").write_bytes(b"hidden loose file")
+    (corpus / ".state").mkdir()
+    (corpus / ".state" / "marker").write_bytes(b"loose file in hidden directory")
     with ZipFile(corpus / "corpus.zip", "w") as archive:
         archive.writestr("original-seed", b"shared")
         archive.writestr("another-seed", b"untraced")
         archive.writestr("config.sh", b"config")
         archive.writestr("nested/fuzzer_stats", b"archived AFL metadata")
+        archive.writestr("nested/.hidden", b"hidden archive member")
     with ZipFile(queues / "queue.zip", "w") as archive:
         archive.writestr("queued-seed", b"shared")
         archive.writestr("queued-untraced", b"untraced")
         archive.writestr("queued-loose", b"loose")
         archive.writestr("new-testcase", b"new")
+        archive.writestr(".state/marker", b"archive member in hidden directory")
 
     opts = Namespace(
         project="project",

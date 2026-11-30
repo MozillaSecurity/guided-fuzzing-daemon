@@ -468,14 +468,14 @@ def test_libfuzzer_refresh_01(libf, mocker, tmp_path):
         mocker.call.download_resource(
             ResourceType.CORPUS,
             mocker.ANY,
-            seen_testcase_names=set(),
+            seen_hashes=set(),
             preserve_names=frozenset(),
             exclude_names=frozenset(),
         ),
         mocker.call.download_resource(
             ResourceType.QUEUE,
             mocker.ANY,
-            seen_testcase_names=set(),
+            seen_hashes=set(),
             preserve_names=frozenset(),
             exclude_names=frozenset(),
         ),

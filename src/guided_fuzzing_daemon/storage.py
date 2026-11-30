@@ -559,7 +559,7 @@ class CorpusSyncer:
         archives: Iterable[Path],
         unarchived_files: Iterable[tuple[str, Path]],
         dest: Path,
-        seen_testcase_names: set[str],
+        seen_hashes: set[str],
         preserve_names: frozenset[str],
         exclude_names: frozenset[str],
     ) -> tuple[int, int]:
@@ -569,7 +569,7 @@ class CorpusSyncer:
             archives: Local ZIP files to read.
             unarchived_files: Original names and local paths of non-ZIP files.
             dest: Refresh directory containing only normalized inputs and metadata.
-            seen_testcase_names: Names of testcases already extracted this refresh.
+            seen_hashes: Names of testcases already extracted this refresh.
             preserve_names: Metadata filenames to retain under their original names.
             exclude_names: Original basenames to skip before hashing.
 
@@ -590,7 +590,9 @@ class CorpusSyncer:
             Returns:
                 True if a new input was written.
             """
-            if name.name in exclude_names:
+            if name.name in exclude_names or any(
+                part.startswith(".") for part in name.parts
+            ):
                 return False
 
             if name.as_posix() in preserve_names:
@@ -608,10 +610,10 @@ class CorpusSyncer:
                     output.write(chunk)
             suffix = self.suffix if name.suffix == self.suffix else ""
             testcase_name = f"{digest.hexdigest()}{suffix}"
-            if testcase_name in seen_testcase_names:
+            if testcase_name in seen_hashes:
                 return False
             scratch.rename(dest / testcase_name)
-            seen_testcase_names.add(testcase_name)
+            seen_hashes.add(testcase_name)
             return True
 
         total = 0
@@ -642,7 +644,7 @@ class CorpusSyncer:
         target: ResourceType,
         dest: Path | None = None,
         *,
-        seen_testcase_names: set[str] | None = None,
+        seen_hashes: set[str] | None = None,
         preserve_names: frozenset[str] = frozenset(),
         exclude_names: frozenset[str] = frozenset(),
     ) -> int:
@@ -651,7 +653,7 @@ class CorpusSyncer:
         Args:
             target: Resource type to download.
             dest: Destination directory, defaulting to the local corpus.
-            seen_testcase_names: Shared set of content-based names to update while
+            seen_hashes: Shared set of content-based names to update while
                 extracting refresh inputs. None preserves archive names and paths.
             preserve_names: Metadata filenames to preserve when hashing.
             exclude_names: Original basenames to skip when hashing.
@@ -681,6 +683,11 @@ class CorpusSyncer:
         with TempPath() as tmpd:
             with Executor() as executor:
                 for file in paths:
+                    if seen_hashes is not None and any(
+                        part.startswith(".")
+                        for part in file.path.relative_to(self.project).parts
+                    ):
+                        continue
                     if not file.exists():
                         continue
                     if not file.size > 0:
@@ -692,7 +699,7 @@ class CorpusSyncer:
                         unique_name = f"{file.path.stem}_{uuid4().hex[:8]}.zip"
                         out_path = tmpd / unique_name
                         zips.append(out_path)
-                    elif seen_testcase_names is not None:
+                    elif seen_hashes is not None:
                         out_path = tmpd / uuid4().hex
                         unarchived_files.append((file.path.name, out_path))
                     else:
@@ -703,12 +710,12 @@ class CorpusSyncer:
                     executor.submit(file.download_to_file, out_path)
                     downloaded += 1
 
-            if seen_testcase_names is not None:
+            if seen_hashes is not None:
                 entries, extracted = self._extract_hashed_inputs(
                     zips,
                     unarchived_files,
                     dest,
-                    seen_testcase_names,
+                    seen_hashes,
                     preserve_names,
                     exclude_names,
                 )
@@ -795,7 +802,7 @@ class CorpusRefreshContext:
 
             download_resource = partial(
                 syncer.download_resource,
-                seen_testcase_names=set(),
+                seen_hashes=set(),
                 preserve_names=frozenset(path.name for path in self.extra_files),
                 exclude_names=exclude_names,
             )
