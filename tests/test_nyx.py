@@ -14,6 +14,7 @@ from Collector.Collector import Collector
 from FTB.ProgramConfiguration import ProgramConfiguration
 from FTB.Signatures.CrashInfo import TraceParsingError
 
+from guided_fuzzing_daemon.afl import AFL_CMIN_EXCLUDED_NAMES
 from guided_fuzzing_daemon.nyx import nyx_main
 from guided_fuzzing_daemon.storage import (
     CloudStorageFile,
@@ -657,7 +658,7 @@ def test_nyx_refresh_02(mocker, nyx, tmp_path, empty_queue):
             mocker.ANY,
             seen_hashes=set(),
             preserve_names=frozenset({"config.sh"}),
-            exclude_names=frozenset(),
+            exclude_names=AFL_CMIN_EXCLUDED_NAMES,
         ),
         mocker.call.download_resource(
             ResourceType.QUEUE,
@@ -665,7 +666,7 @@ def test_nyx_refresh_02(mocker, nyx, tmp_path, empty_queue):
             seen_hashes=set(),
             skipped_hashes=set(),
             preserve_names=frozenset({"config.sh"}),
-            exclude_names=frozenset(),
+            exclude_names=AFL_CMIN_EXCLUDED_NAMES,
         ),
         mocker.call.upload_corpus(),
         mocker.call.delete_queues(),

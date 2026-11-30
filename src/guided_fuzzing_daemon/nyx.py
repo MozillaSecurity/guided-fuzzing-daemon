@@ -20,7 +20,7 @@ from Collector.Collector import Collector
 from FTB.ProgramConfiguration import ProgramConfiguration
 from FTB.Signatures.CrashInfo import CrashInfo, TraceParsingError
 
-from .afl import POWER_SCHEDS, AFLStats
+from .afl import AFL_CMIN_EXCLUDED_NAMES, POWER_SCHEDS, AFLStats
 from .stats import STATS_UPLOAD_PERIOD
 from .storage import (
     QUEUE_UPLOAD_PERIOD,
@@ -87,7 +87,11 @@ def nyx_main(
 
         with (
             CorpusRefreshContext(
-                opts, storage, separate_corpus=True, extra_files=[config_file]
+                opts,
+                storage,
+                separate_corpus=True,
+                extra_files=[config_file],
+                exclude_names=AFL_CMIN_EXCLUDED_NAMES,
             ) as merger,
             TempPath() as tmp_base,
             LogTee(opts.afl_hide_logs, opts.instances) as log_tee,
