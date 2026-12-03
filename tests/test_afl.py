@@ -353,6 +353,40 @@ def test_afl_05(afl, mocker, tmp_path):
     assert afl.corpus_in not in set(_get_path_args("-F", sec.args[0]))
 
 
+@pytest.mark.parametrize("all_seeds_fail", [False, True])
+def test_afl_async_corpus_retries_failed_startup(afl, mocker, all_seeds_fail):
+    afl.args.afl_async_corpus = True
+    afl.args.afl_hide_logs = True
+    afl.args.instances = 2
+    afl.args.max_runtime = 200
+    afl.sleep.side_effect = repeat(None)
+    start_instance = afl.popen.side_effect
+    failed_process = mocker.Mock()
+    failed_process.poll.return_value = failed_process.wait.return_value = 1
+    launches = []
+
+    def start_with_seed(*args, **kwds):
+        instance = _instance_no(args)
+        seed_dir = next(_get_path_args("-i", args[0]))
+        (seed,) = seed_dir.iterdir()
+        launches.append((instance, seed.name))
+        if len(launches) == 1 or all_seeds_fail:
+            assert instance == 0
+            return failed_process
+        return start_instance(*args, **kwds)
+
+    afl.popen.side_effect = start_with_seed
+
+    assert afl.ret_main() == int(all_seeds_fail)
+    assert {seed for _, seed in launches[:2]} == {"test1.bin", "test2.bin"}
+    assert [instance for instance, _ in launches[:2]] == [0, 0]
+    if all_seeds_fail:
+        assert len(launches) == 2
+    else:
+        assert launches[2:] == [(1, launches[1][1])]
+    assert {path.name for path in afl.corpus_in.iterdir()} == {"test1.bin", "test2.bin"}
+
+
 def test_afl_06(afl, mocker, tmp_path):
     """afl stats are written"""
     # setup

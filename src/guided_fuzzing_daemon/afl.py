@@ -10,7 +10,7 @@ from argparse import Namespace
 from contextlib import suppress
 from logging import getLogger
 from pathlib import Path
-from random import choice
+from random import choice, shuffle
 from shutil import copy, rmtree
 from subprocess import STDOUT, Popen, TimeoutExpired
 from time import sleep, time
@@ -340,27 +340,35 @@ def afl_main(
 
     afl_fuzz = opts.aflbindir / "afl-fuzz"
     tmp_base = TempPath().path
+    main_stats = opts.corpus_out / "0" / "fuzzer_stats"
+    corpus_seed = tmp_base / "corpus_seed"
+    seeds: list[Path] = []
+    seed: Path | None = None
+    retry_seed = opts.afl_async_corpus
 
     try:
         for idx in range(opts.instances):
             log_tee.append(open_log_handle(opts.afl_log_pattern, tmp_base, idx))
 
-        seed = choice([inp for inp in opts.corpus_in.iterdir() if inp.is_file()])
-        corpus_seed = tmp_base / "corpus_seed"
-        corpus_seed.mkdir()
-        copy(seed, corpus_seed)
+        if opts.afl_async_corpus:
+            seeds = [inp for inp in opts.corpus_in.iterdir() if inp.is_file()]
+            shuffle(seeds)
+            corpus_seed.mkdir()
 
         while opts.max_runtime > time() - start:
             # Record exited subprocesses, but defer restarting them until after
             # processing crashes. AFL++ can clear its crash directory on startup.
             for idx, collect_proc in enumerate(procs):
                 if collect_proc and collect_proc.poll() is not None:
-                    LOG.warning("afl-fuzz returned early: %d", collect_proc.wait())
+                    returncode = collect_proc.wait()
+                    LOG.warning("afl-fuzz returned early: %d", returncode)
                     procs[idx] = collect_proc = None
                     stats.fields["instances"] -= 1  # type: ignore
                     if run_with_debug and debug_runs:
                         # we ran once with AFL_DEBUG=1, time to stop
                         return 1
+                    if opts.afl_async_corpus and not idx and returncode:
+                        retry_seed = not main_stats.exists()
 
             # tee logs
             log_tee.print()
@@ -448,7 +456,7 @@ def afl_main(
                     and last_afl_start < time() - 60
                     # don't launch secondary instances until main instance has finished
                     # initializing
-                    and (not idx or (opts.corpus_out / "0" / "fuzzer_stats").exists())
+                    and (not idx or main_stats.exists())
                     # if AFL_DEBUG=1 was suggested, only launch the main instance once
                     # more before terminating
                     and (
@@ -466,6 +474,16 @@ def afl_main(
                         cmd = ["-M", "0"]
                         if opts.afl_async_corpus:
                             cmd.extend(("-F", str(opts.corpus_in)))
+                            # A seed that fails the initial dry run is enough to
+                            # stop AFL before it can import the rest of the corpus.
+                            if retry_seed and not run_with_debug:
+                                if not seeds:
+                                    LOG.error("No more AFL startup seeds available")
+                                    return 1
+                                if seed is not None:
+                                    seed.unlink()
+                                seed = Path(copy(seeds.pop(), corpus_seed))
+                                retry_seed = False
                         if opts.afl_add_corpus:
                             for additional_corpus in opts.afl_add_corpus:
                                 cmd.extend(("-F", str(additional_corpus)))
