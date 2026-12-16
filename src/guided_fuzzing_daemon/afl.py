@@ -340,11 +340,62 @@ def afl_main(
 
     afl_fuzz = opts.aflbindir / "afl-fuzz"
     tmp_base = TempPath().path
-    main_stats = opts.corpus_out / "0" / "fuzzer_stats"
     corpus_seed = tmp_base / "corpus_seed"
     seeds: list[Path] = []
     seed: Path | None = None
     retry_seed = opts.afl_async_corpus
+    initialized = [False] * opts.instances
+    launch_stats: dict[int, tuple[int, int, int, int, int] | None] = {}
+    launch_resumes: set[int] = set()
+    terminal_failure = False
+
+    def stats_fingerprint(path: Path) -> tuple[int, int, int, int, int] | None:
+        try:
+            stat = path.stat()
+            return (
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_mtime_ns,
+                stat.st_ctime_ns,
+                stat.st_size,
+            )
+        except OSError:
+            return None
+
+    def has_usable_queue(idx: int) -> bool:
+        instance_dir = opts.corpus_out / str(idx)
+        staging = instance_dir / "_resume"
+        try:
+            staging.lstat()
+        except FileNotFoundError:
+            first_staged_entry = None
+        except OSError:
+            return False
+        else:
+            if staging.is_symlink() or not staging.is_dir():
+                return False
+            try:
+                first_staged_entry = next(staging.iterdir(), None)
+            except OSError:
+                return False
+
+        # AFL renames queue over an empty _resume directory; nonempty staging
+        # takes precedence, so never fall back to queue in that case.
+        queue = staging if first_staged_entry else instance_dir / "queue"
+        try:
+            for item in queue.iterdir():
+                if item.name == "README.txt" or item.name.startswith("."):
+                    continue
+                try:
+                    if item.is_symlink() or not item.is_file():
+                        continue
+                    if item.stat().st_size > 0:
+                        return True
+                except OSError:
+                    continue
+        except OSError:
+            pass
+        return False
 
     try:
         for idx in range(opts.instances):
@@ -364,11 +415,45 @@ def afl_main(
                     LOG.warning("afl-fuzz returned early: %d", returncode)
                     procs[idx] = collect_proc = None
                     stats.fields["instances"] -= 1  # type: ignore
+                    baseline = launch_stats.pop(idx, None)
+                    was_resume = idx in launch_resumes
+                    launch_resumes.discard(idx)
+                    current = stats_fingerprint(
+                        opts.corpus_out / str(idx) / "fuzzer_stats"
+                    )
+                    if current is not None and current != baseline:
+                        initialized[idx] = True
+                    elif was_resume:
+                        LOG.error(
+                            "AFL++ instance %d resume failed: %s exited with "
+                            "status %d before writing fresh stats; preserving output",
+                            idx,
+                            opts.corpus_out / str(idx),
+                            returncode,
+                        )
+                        terminal_failure = True
+                    if initialized[idx] and not has_usable_queue(idx):
+                        LOG.error(
+                            "AFL++ instance %d exited with status %d and has no "
+                            "usable queue at %s; preserving output",
+                            idx,
+                            returncode,
+                            opts.corpus_out / str(idx),
+                        )
+                        terminal_failure = True
                     if run_with_debug and debug_runs:
                         # we ran once with AFL_DEBUG=1, time to stop
                         return 1
                     if opts.afl_async_corpus and not idx and returncode:
-                        retry_seed = not main_stats.exists()
+                        retry_seed = not initialized[idx]
+
+            # Detect successful AFL++ initialization while the process is alive.
+            for idx, baseline in list(launch_stats.items()):
+                current = stats_fingerprint(opts.corpus_out / str(idx) / "fuzzer_stats")
+                if current is not None and current != baseline:
+                    initialized[idx] = True
+                    del launch_stats[idx]
+                    launch_resumes.discard(idx)
 
             # tee logs
             log_tee.print()
@@ -447,6 +532,9 @@ def afl_main(
                         crash_path.parent / f"{crash_path.name}.processed"
                     )
 
+            if terminal_failure:
+                break
+
             # Restart stopped subprocesses only after handling their pending
             # crashes. AFL++ may move or remove existing crash files on startup.
             for idx, collect_proc in enumerate(procs):
@@ -456,7 +544,7 @@ def afl_main(
                     and last_afl_start < time() - 60
                     # don't launch secondary instances until main instance has finished
                     # initializing
-                    and (not idx or main_stats.exists())
+                    and (not idx or initialized[0])
                     # if AFL_DEBUG=1 was suggested, only launch the main instance once
                     # more before terminating
                     and (
@@ -468,6 +556,17 @@ def afl_main(
                         )
                     )
                 ):
+                    output_dir = opts.corpus_out / str(idx)
+                    resume = initialized[idx] and has_usable_queue(idx)
+                    if initialized[idx] and not resume:
+                        LOG.error(
+                            "AFL++ instance %d has initialized output at %s but "
+                            "no usable queue; preserving output",
+                            idx,
+                            output_dir,
+                        )
+                        terminal_failure = True
+                        break
                     if idx:
                         cmd = ["-S", str(idx), "-p", choice(POWER_SCHEDS)]
                     else:
@@ -476,7 +575,7 @@ def afl_main(
                             cmd.extend(("-F", str(opts.corpus_in)))
                             # A seed that fails the initial dry run is enough to
                             # stop AFL before it can import the rest of the corpus.
-                            if retry_seed and not run_with_debug:
+                            if retry_seed and not run_with_debug and not resume:
                                 if not seeds:
                                     LOG.error("No more AFL startup seeds available")
                                     return 1
@@ -488,8 +587,25 @@ def afl_main(
                             for additional_corpus in opts.afl_add_corpus:
                                 cmd.extend(("-F", str(additional_corpus)))
 
-                    if opts.max_fuzz_runs:
-                        cmd.extend(("-E", f"{opts.max_fuzz_runs}"))
+                    if isinstance(opts.max_fuzz_runs, int) and opts.max_fuzz_runs > 0:
+                        max_fuzz_runs = opts.max_fuzz_runs
+                        if resume:
+                            # AFL restores execs_done and compares -E cumulatively.
+                            try:
+                                for line in (
+                                    (output_dir / "fuzzer_stats")
+                                    .read_text()
+                                    .splitlines()
+                                ):
+                                    field, _, value = line.partition(":")
+                                    if field.strip() == "execs_done":
+                                        saved_execs = int(value.strip())
+                                        if saved_execs >= 0:
+                                            max_fuzz_runs += saved_execs
+                                        break
+                            except (OSError, ValueError):
+                                pass
+                        cmd.extend(("-E", f"{max_fuzz_runs}"))
 
                     if opts.max_fuzz_time:
                         cmd.extend(("-V", f"{opts.max_fuzz_time}"))
@@ -510,6 +626,18 @@ def afl_main(
                             this_env["AFL_DEBUG"] = "1"
                             debug_runs += 1
 
+                    input_arg = (
+                        "-"
+                        if resume
+                        else str(
+                            (
+                                corpus_seed if opts.afl_async_corpus else opts.corpus_in
+                            ).resolve()
+                        )
+                    )
+                    launch_stats[idx] = stats_fingerprint(output_dir / "fuzzer_stats")
+                    if resume:
+                        launch_resumes.add(idx)
                     # pylint: disable=consider-using-with
                     procs[idx] = Popen(
                         [
@@ -518,13 +646,7 @@ def afl_main(
                             str(timeout),
                             *cmd,
                             "-i",
-                            str(
-                                (
-                                    corpus_seed
-                                    if opts.afl_async_corpus
-                                    else opts.corpus_in
-                                ).resolve()
-                            ),
+                            input_arg,
                             "-o",
                             str(opts.corpus_out.resolve()),
                             "--",
@@ -538,6 +660,9 @@ def afl_main(
                     )
                     last_afl_start = time()
                     stats.fields["instances"] += 1  # type: ignore
+
+            if terminal_failure:
+                break
 
             # Only upload new corpus files every 2 hours or after corpus reduction
             if opts.queue_upload and last_queue_upload < time() - QUEUE_UPLOAD_PERIOD:
@@ -592,4 +717,4 @@ def afl_main(
 
         rmtree(tmp_base)
 
-    return 0
+    return int(terminal_failure)

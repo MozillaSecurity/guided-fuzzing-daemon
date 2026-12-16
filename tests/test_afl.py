@@ -99,7 +99,13 @@ def afl_common(mocker, tmp_path):
                 idx = str(_instance_no(args))
                 (self.corpus_out / idx).mkdir(exist_ok=True)
                 (self.corpus_out / idx / "crashes").mkdir(exist_ok=True)
-                (self.corpus_out / idx / "fuzzer_stats").touch()
+                (self.corpus_out / idx / "fuzzer_stats").write_text(
+                    "execs_done : 123\n"
+                )
+                (self.corpus_out / idx / "queue").mkdir(exist_ok=True)
+                (self.corpus_out / idx / "queue" / "id_000000,orig:seed").write_bytes(
+                    b"seed"
+                )
                 return mocker.DEFAULT
 
             self.popen.side_effect = popen_touch_fuzzer_stats
@@ -354,7 +360,10 @@ def test_afl_05(afl, mocker, tmp_path):
 
 
 @pytest.mark.parametrize("all_seeds_fail", [False, True])
-def test_afl_async_corpus_retries_failed_startup(afl, mocker, all_seeds_fail):
+@pytest.mark.parametrize("partial_queue", [False, True])
+def test_afl_async_corpus_retries_failed_startup(
+    afl, mocker, all_seeds_fail, partial_queue
+):
     afl.args.afl_async_corpus = True
     afl.args.afl_hide_logs = True
     afl.args.instances = 2
@@ -362,7 +371,7 @@ def test_afl_async_corpus_retries_failed_startup(afl, mocker, all_seeds_fail):
     afl.sleep.side_effect = repeat(None)
     start_instance = afl.popen.side_effect
     failed_process = mocker.Mock()
-    failed_process.poll.return_value = failed_process.wait.return_value = 1
+    failed_process.poll.return_value = failed_process.wait.return_value = -9
     launches = []
 
     def start_with_seed(*args, **kwds):
@@ -372,6 +381,10 @@ def test_afl_async_corpus_retries_failed_startup(afl, mocker, all_seeds_fail):
         launches.append((instance, seed.name))
         if len(launches) == 1 or all_seeds_fail:
             assert instance == 0
+            if len(launches) == 1 and partial_queue:
+                queue = afl.corpus_out / "0" / "queue"
+                queue.mkdir(parents=True)
+                (queue / "id_000001,src:000000").write_bytes(b"partial")
             return failed_process
         return start_instance(*args, **kwds)
 
@@ -423,7 +436,137 @@ def test_afl_07(afl):
 
     # exited process should have been restarted once
     assert afl.popen.call_count == 2
+    assert (
+        afl.popen.call_args_list[1].args[0][
+            afl.popen.call_args_list[1].args[0].index("-i") + 1
+        ]
+        == "-"
+    )
     assert afl.popen.return_value.terminate.call_count == 1
+
+
+@pytest.mark.parametrize("killed_instance", [0, 1])
+def test_afl_instances_resume_independently(afl, killed_instance):
+    afl.args.instances = 2
+    afl.args.max_fuzz_runs = 50
+    launches = []
+    children = []
+
+    class Child:
+        def __init__(self, instance, ordinal):
+            self.instance = instance
+            self.ordinal = ordinal
+            self.terminated = False
+
+        def poll(self):
+            both_started = all(
+                any(instance == idx for instance, _ in launches) for idx in (0, 1)
+            )
+            if both_started and self.instance == killed_instance and self.ordinal <= 2:
+                return -9
+            return 0 if self.terminated else None
+
+        def wait(self, **_kwargs):
+            return -9
+
+        def terminate(self):
+            self.terminated = True
+
+        def kill(self):
+            self.terminated = True
+
+    def start(*args, **_kwargs):
+        instance = _instance_no(args)
+        ordinal = sum(inst == instance for inst, _ in launches) + 1
+        if ordinal > 1:
+            peer_children = [child for child in children if child.instance != instance]
+            assert peer_children
+            assert not peer_children[0].terminated
+        launches.append((instance, args[0]))
+        output = afl.corpus_out / str(instance)
+        output.mkdir(exist_ok=True)
+        (output / "queue").mkdir(exist_ok=True)
+        (output / "queue" / f"id_{ordinal:06d}").write_bytes(b"saved")
+        (output / "fuzzer_stats").write_text(f"execs_done : {100 + ordinal}\n")
+        child = Child(instance, ordinal)
+        children.append(child)
+        return child
+
+    afl.popen.side_effect = start
+
+    def stop_after_expected_launches(_delay):
+        if len(launches) >= 4:
+            afl.args.max_runtime = 0
+
+    afl.sleep.side_effect = stop_after_expected_launches
+    assert afl.ret_main() == 0
+
+    assert [instance for instance, _ in launches].count(killed_instance) == 3
+    assert [instance for instance, _ in launches].count(1 - killed_instance) == 1
+    launch_counts = {0: 0, 1: 0}
+    for instance, args in launches:
+        launch_counts[instance] += 1
+        input_arg = args[args.index("-i") + 1]
+        if launch_counts[instance] > 1:
+            assert input_arg == "-"
+        else:
+            assert input_arg == str(afl.corpus_in.resolve())
+        assert args[args.index("-E") + 1] == (
+            "50" if launch_counts[instance] == 1 else str(149 + launch_counts[instance])
+        )
+    resumed = [args for instance, args in launches if instance == killed_instance][1:]
+    assert [args[args.index("-E") + 1] for args in resumed] == ["151", "152"]
+    assert sum(child.instance == 1 - killed_instance for child in children) == 1
+
+
+@pytest.mark.parametrize("stats_state", ["stale", "missing"])
+def test_afl_failed_resume_preserves_output(afl, mocker, caplog, stats_state):
+    afl.args.afl_async_corpus = True
+    original_start = afl.popen.side_effect
+    starts = 0
+    failed = mocker.Mock()
+    failed.poll.return_value = failed.wait.return_value = -9
+
+    def start(*args, **kwargs):
+        nonlocal starts
+        starts += 1
+        if starts == 1:
+            return original_start(*args, **kwargs)
+        if stats_state == "missing":
+            (afl.corpus_out / "0" / "fuzzer_stats").unlink()
+        return failed
+
+    afl.popen.side_effect = start
+    afl.popen.return_value.poll.side_effect = [-9]
+    afl.sleep.side_effect = repeat(None)
+
+    assert afl.ret_main() == 1
+    assert afl.popen.call_count == 2
+    assert (
+        afl.popen.call_args_list[1].args[0][
+            afl.popen.call_args_list[1].args[0].index("-i") + 1
+        ]
+        == "-"
+    )
+    assert "resume failed" in caplog.text
+    assert "status -9" in caplog.text
+    assert (afl.corpus_out / "0" / "queue" / "id_000000,orig:seed").exists()
+
+
+def test_afl_resume_rejects_unusable_nonempty_staging(afl, caplog):
+    def fail_with_staging():
+        resume = afl.corpus_out / "0" / "_resume"
+        resume.mkdir(parents=True)
+        (resume / "README.txt").write_text("metadata")
+        return 1
+
+    afl.popen.return_value.poll.side_effect = fail_with_staging
+    afl.sleep.side_effect = repeat(None)
+
+    assert afl.ret_main() == 1
+    assert "no usable queue" in caplog.text
+    assert (afl.corpus_out / "0" / "queue" / "id_000000,orig:seed").exists()
+    assert (afl.corpus_out / "0" / "_resume" / "README.txt").exists()
 
 
 @pytest.mark.parametrize(
